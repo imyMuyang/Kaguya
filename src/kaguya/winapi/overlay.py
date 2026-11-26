@@ -98,16 +98,31 @@ class MSG(ctypes.Structure):
 
 _keep_alive: list[object] = []
 
-# Window classes that commonly float above a topmost privacy overlay.
-_SUPPRESS_CLASSES = (
-    "Shell_TrayWnd",       # taskbar
+GWL_EXSTYLE = -20
+
+# Window classes that can float above a topmost privacy overlay on the
+# physical display: taskbar, taskbar thumbnail previews, Task View (Win+Tab),
+# Start menu and IME candidate popups. Exact names plus prefixes, because UWP
+#/DWM popups use generated class names that vary across Windows builds.
+_SUPPRESS_CLASSES = frozenset({
+    "Shell_TrayWnd",                              # taskbar
     "Shell_SecondaryTrayWnd",
-    "Windows.UI.Core.CoreWindow",   # Start menu / UWP popups / IME candidates
+    "TaskListThumbnailWnd",                       # taskbar hover thumbnail
+    "MultitaskingViewFrame",                      # Task View (Win+Tab)
+    "TaskSwitcherOverlayWnd",
+    "Windows.UI.Core.CoreWindow",
     "Windows.UI.Composition.DesktopWindowContentBridge",
+    "XamlExplorerHostIslandWindow",
     "IME",
     "CiceroUIWndFrame",
     "MSCTFIME UI",
     "Default IME",
+})
+
+_SUPPRESS_CLASS_PREFIXES = (
+    "Windows.UI.",
+    "Windows.Internal.",
+    "Xaml",
 )
 
 ENUMWINDOWS = ctypes.WINFUNCTYPE(ctypes.c_bool, HWND, LPARAM)
@@ -143,6 +158,8 @@ user32.DestroyWindow.argtypes = [HWND]
 user32.IsWindowVisible.argtypes = [HWND]
 user32.GetClassNameW.argtypes = [HWND, ctypes.c_wchar_p, ctypes.c_int]
 user32.EnumWindows.argtypes = [ENUMWINDOWS, LPARAM]
+user32.GetWindowLongW.argtypes = [HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
 
 gdi32 = ctypes.WinDLL("gdi32")
 gdi32.CreateSolidBrush.argtypes = [ctypes.c_uint32]
@@ -153,18 +170,34 @@ kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
 kernel32.GetModuleHandleW.restype = HWND
 
 
+def should_suppress(class_name: str, ex_style: int) -> bool:
+    """Whether a top-level window can float above the privacy overlay.
+
+    DWM-composed previews (taskbar thumbnails, Task View) often report as
+    invisible, so visibility is deliberately not consulted here. Known popup
+    classes match by exact name or prefix; as a catch-all, any window that is
+    itself topmost is suppressed so nothing can stack above the black screen.
+    """
+    if not class_name:
+        return False
+    if class_name in _SUPPRESS_CLASSES:
+        return True
+    if class_name.startswith(_SUPPRESS_CLASS_PREFIXES):
+        return True
+    return bool(ex_style & WS_EX_TOPMOST)
+
+
 def _suppress_system_windows(own_hwnd: int) -> None:
-    """Drop known system popups below the overlay in Z order."""
+    """Drop system popups and other topmost windows below the overlay."""
     buf = ctypes.create_unicode_buffer(256)
 
     @ENUMWINDOWS
     def callback(hwnd, _lparam):
         if not hwnd or hwnd == own_hwnd:
             return True
-        if not user32.IsWindowVisible(hwnd):
-            return True
         user32.GetClassNameW(hwnd, buf, 256)
-        if buf.value in _SUPPRESS_CLASSES:
+        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if should_suppress(buf.value, ex_style):
             user32.SetWindowPos(
                 hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
