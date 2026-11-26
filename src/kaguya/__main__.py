@@ -1,0 +1,401 @@
+"""Entry point: argument parsing, single instance, signal forwarding, app wiring.
+
+Modes:
+  (no args)              run the tray app (main instance)
+  --stream-start         prep-cmd: POST to main, exit in milliseconds
+  --stream-end           prep-cmd: POST to main, exit in milliseconds
+  --test [SECONDS]       show the privacy screen for a few seconds, then restore
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import sys
+import threading
+import time
+from typing import Any, Callable, Optional
+
+from kaguya.core import config as config_mod
+from kaguya.core import detect, ipc
+from kaguya.core.config import Config, DPI_VALUES
+from kaguya.core.state import State, StateMachine, toggle_decision
+from kaguya.core.sunshine import SunshineSession, discover_log_path
+from kaguya.core.supervisor import Supervisor
+from kaguya.log import alert, get_logger, notify, setup as log_setup
+from kaguya.tray import app as tray_app
+from kaguya.web import server as web_server
+from kaguya.winapi import dpi_fallback, launch, monitor
+from kaguya.winapi.hotkey import Hotkey
+from kaguya.winapi.overlay import Overlay
+
+log = get_logger("main")
+
+_MUTEX_NAME = "Global\\Kaguya"
+
+
+class KaguyaApp:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self._lock = threading.Lock()
+        self._overlay = Overlay()
+        self._monitor = monitor.MonitorOffFallback()
+        self._monitor_active = False
+        self._dpi_active = False
+        self._dpi_fallback_original: Optional[int] = None
+        self.state = StateMachine(self._enter_streaming, self._enter_idle)
+        # Prefer Sunshine's own session log over the TCP table: Moonlight
+        # streams over UDP, so TCP ESTABLISHED vanishes right after handshake.
+        log_path = discover_log_path(config.sunshine.log_path)
+        self._session = SunshineSession(log_path)
+        if log_path is None:
+            log.warning("Sunshine log not found; falling back to TCP port probe")
+        else:
+            log.info("Sunshine session log: %s", log_path)
+        self._supervisor = Supervisor(
+            self.state,
+            config.detect.ports,
+            watchdog=config.detect.watchdog,
+            grace_seconds=config.detect.grace_seconds,
+            lock=self._lock,
+            session=self._session,
+        )
+        self._hotkey = Hotkey(self._on_hotkey)
+        self._httpd: Any = None
+        self._shutdown = threading.Event()
+        self._watchdog_stop = threading.Event()
+        # Injected by the tray layer so a completed remote session can stop the
+        # icon and let main() return (shutdown() alone cannot stop pystray).
+        self._exit_cb: Optional[Callable[[], None]] = None
+        self._exiting = False
+        # Supervisor asks us to quit once watchdog auto-revert has finished.
+        self._supervisor._on_after_auto_stop = self._request_exit
+
+    def state_name(self) -> str:
+        return self.state.state.value
+
+    def start(self) -> None:
+        # Recover from a previous crash that may have left the display off.
+        try:
+            monitor.on()
+        except Exception:
+            log.exception("initial monitor-on failed")
+        self._hotkey.start(self.config.hotkey.keys)
+        self._httpd = web_server.serve(self, self.config, self._on_save)
+        threading.Thread(
+            target=self._supervisor.run,
+            args=(self._watchdog_stop,),
+            name="supervisor",
+            daemon=True,
+        ).start()
+
+    def _enter_streaming(self) -> None:
+        if self.config.privacy.method == "monitoroff":
+            self._monitor.start()
+            self._monitor_active = True
+        elif not self._overlay.start():
+            # Never silently fall back to monitor-off: an unexpected black
+            # screen is worse than a visible error, and auto-revert will still
+            # restore any DPI change on stream end.
+            log.error("overlay unavailable; privacy screen NOT activated")
+            alert(
+                "Kaguya 隐私屏失败",
+                "隐私屏覆盖层启动失败，本次远控未开启隐私屏。\n"
+                "请查看 D:\\Kaguya\\kaguya.log 了解原因。",
+            )
+        target = self.config.dpi.target_percent
+        try:
+            self._dpi_fallback_original = dpi_fallback.apply(target)
+            self._dpi_active = True
+            notify("Kaguya", f"DPI 已切换到 {target}%")
+        except dpi_fallback.DpiFallbackError as exc:
+            log.error("DPI apply via SetDpi.exe failed: %s", exc)
+            notify("Kaguya", f"DPI 切换失败，保持原缩放: {exc}")
+
+    def _enter_idle(self) -> None:
+        if self._dpi_active and self.config.dpi.restore:
+            if self._dpi_fallback_original is not None:
+                try:
+                    dpi_fallback.restore(self._dpi_fallback_original)
+                except dpi_fallback.DpiFallbackError as exc:
+                    log.error("DPI restore via SetDpi.exe failed: %s", exc)
+                self._dpi_fallback_original = None
+        self._dpi_active = False
+        if self._monitor_active:
+            self._monitor.stop()
+            self._monitor_active = False
+        if self._overlay.is_available():
+            self._overlay.stop()
+
+    def _on_hotkey(self) -> None:
+        self.toggle_async()
+
+    def start_streaming_async(self) -> None:
+        # Arm only: the supervisor activates once a real connection appears.
+        threading.Thread(target=self._guarded(self.state.arm), daemon=True).start()
+
+    def stop_streaming_async(self, exit_after: bool = False) -> None:
+        """Stop the session and restore privacy/DPI.
+
+        ``exit_after`` is set only for an explicit Sunshine undo, never for a
+        manual toggle, so a user revealing the desktop mid-session stays alive.
+        """
+        def run() -> None:
+            with self._lock:
+                try:
+                    self.state.stop()  # synchronous: restores DPI + privacy screen
+                except Exception:
+                    log.exception("stop transition failed")
+            if exit_after:
+                self._request_exit()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def set_exit_callback(self, cb: Callable[[], None]) -> None:
+        """Register the tray's icon.stop so we can terminate main() cleanly."""
+        self._exit_cb = cb
+
+    def _request_exit(self) -> None:
+        """Quit the tray after restoration has completed (idempotent)."""
+        if self._exiting:
+            return
+        self._exiting = True
+        log.info("remote session finished; restoring done, exiting Kaguya")
+        # Let the in-flight /api/stream-end response reach Sunshine's undo
+        # before we stop the HTTP server and the icon.
+        def finish() -> None:
+            time.sleep(0.4)
+            cb = self._exit_cb
+            if cb is not None:
+                try:
+                    cb()
+                except Exception:
+                    log.exception("exit callback failed")
+            self.shutdown()
+
+        threading.Thread(target=finish, name="exit", daemon=True).start()
+
+    def _remote_active(self) -> bool:
+        """True when a real remote session is currently live.
+
+        Sunshine's session log is authoritative; fall back to a TCP probe only
+        when no log is available. Never derives from our own state, because a
+        toggle-off mid-stream leaves state IDLE while the client stays connected.
+        """
+        if self._session is not None:
+            alive = self._session.alive()
+            if alive is not None:
+                return alive
+        try:
+            return bool(detect.match_ports(self.config.detect.ports))
+        except Exception:
+            log.exception("remote probe failed")
+            return False
+
+    def toggle_async(self) -> None:
+        # Re-enable the privacy screen while a remote session is live, even if
+        # a previous toggle dropped us to IDLE. Outside a session, opening is
+        # still forbidden (the 5s test is the only exception).
+        decision = toggle_decision(self.state.state, self._remote_active())
+        if decision == "stop":
+            threading.Thread(target=self._guarded(self.state.stop), daemon=True).start()
+        elif decision == "start":
+            threading.Thread(target=self._guarded(self.state.start), daemon=True).start()
+        else:
+            notify("Kaguya", "未建立远控连接，无法打开隐私屏（可用托盘的 5 秒测试）")
+
+    def _guarded(self, fn):
+        def runner() -> None:
+            with self._lock:
+                try:
+                    fn()
+                except Exception:
+                    log.exception("transition failed")
+
+        return runner
+
+    def test_overlay(self, seconds: int = 5) -> None:
+        """Show the privacy screen for ``seconds`` then auto-restore. No DPI change."""
+        if self.state.streaming or self.state.pending:
+            notify("Kaguya", "正在远控中，无法执行测试")
+            return
+        # Don't trust only the state machine: a watchdog misjudgement could
+        # leave it IDLE while Sunshine is actually streaming. The aggressive
+        # overlay can disturb Sunshine's capture and drop the client.
+        if self._session is not None and self._session.alive() is True:
+            notify("Kaguya", "检测到远控会话进行中，无法执行测试")
+            return
+        threading.Thread(target=self._test_run, args=(seconds,), daemon=True).start()
+
+    def _test_run(self, seconds: int) -> None:
+        with self._lock:
+            if self.state.streaming or self.state.pending:
+                return
+            if not self._overlay.start(aggressive=False):
+                log.error("overlay unavailable for test; refusing to use monitoroff")
+                alert(
+                    "Kaguya 隐私屏测试失败",
+                    "隐私屏覆盖层启动失败，测试已取消。\n"
+                    "请查看 D:\\Kaguya\\kaguya.log 了解原因。",
+                )
+                return
+        notify("Kaguya", f"隐私屏测试开始，{seconds} 秒后自动关闭")
+        time.sleep(seconds)
+        with self._lock:
+            if self._overlay.is_available():
+                self._overlay.stop()
+        notify("Kaguya", "测试结束，隐私屏已关闭")
+
+    def _on_save(self, data: dict[str, Any]) -> None:
+        dpi_cfg = data.get("dpi", {})
+        target = dpi_cfg.get("target_percent")
+        if isinstance(target, int) and target in DPI_VALUES:
+            self.config.dpi.target_percent = target
+        privacy = data.get("privacy", {})
+        method = privacy.get("method")
+        if method in ("overlay", "monitoroff"):
+            self.config.privacy.method = method
+        hotkey = data.get("hotkey", {})
+        keys = hotkey.get("keys")
+        if isinstance(keys, str) and keys:
+            self.config.hotkey.keys = keys
+            self._hotkey.stop()
+            self._hotkey.start(keys)
+        try:
+            config_mod.save(self.config)
+        except OSError:
+            log.exception("failed to save config")
+        notify("Kaguya", "配置已保存")
+
+    def shutdown(self) -> None:
+        if self._shutdown.is_set():
+            return
+        self._shutdown.set()
+        self._watchdog_stop.set()
+        with self._lock:
+            try:
+                self.state.stop()
+            except Exception:
+                log.exception("shutdown transition failed")
+        self._hotkey.stop()
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+            except Exception:
+                log.exception("http shutdown failed")
+
+
+def _acquire_single_instance() -> bool:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW(None, False, _MUTEX_NAME)
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
+def _run_selftest(seconds: int) -> int:
+    log_setup(config_mod.log_file_path())
+    overlay = Overlay()
+    log.info("selftest: showing overlay for %ss", seconds)
+    print(f"[Kaguya] 隐私屏测试：{seconds} 秒后自动关闭 ...")
+    started = overlay.start()
+    if not started:
+        # Never fall back to monitor-off in the test: a killed process would
+        # leave the display stuck off. Fail safely instead.
+        print("[Kaguya] 覆盖层不可用，跳过测试（不会关闭显示器）")
+        return 2
+    try:
+        time.sleep(seconds)
+    finally:
+        overlay.stop()
+        monitor.on()  # belt-and-suspenders: ensure the display is on
+    print("[Kaguya] 测试结束，已恢复")
+    return 0
+
+
+def _parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="kaguya", add_help=True)
+    parser.add_argument("--stream-start", action="store_true")
+    parser.add_argument("--stream-end", action="store_true")
+    parser.add_argument(
+        "--test",
+        nargs="?",
+        type=int,
+        const=5,
+        default=None,
+        metavar="SECONDS",
+        help="show privacy screen for SECONDS (default 5) then restore",
+    )
+    return parser.parse_args(argv)
+
+
+def signal_with_autostart(
+    path: str,
+    *,
+    autostart: bool = True,
+    wait_seconds: float = 12.0,
+    sleep_fn=time.sleep,
+    clock=time.monotonic,
+) -> bool:
+    """Deliver a prep-cmd signal, starting the tray first if it is not running.
+
+    Sunshine treats a non-zero prep-cmd exit as a failed stream start, so a
+    missing tray used to abort the session. When ``autostart`` is set we launch
+    the main process on the interactive desktop, wait for its port file/API,
+    then retry the signal. ``--stream-end`` does not autostart: with no tray
+    there is nothing to revert, so it reports success immediately.
+    """
+    if ipc.signal(path):
+        return True
+    if not autostart:
+        log.warning("signal %s failed and autostart disabled", path)
+        return False
+
+    log.info("main process unreachable; launching tray before %s", path)
+    if not launch.launch_main():
+        log.error("could not auto-launch tray for %s", path)
+        return False
+
+    deadline = clock() + wait_seconds
+    while clock() < deadline:
+        sleep_fn(0.25)
+        port = ipc.read_port()
+        if port is not None and ipc.post(port, path, timeout=1.0, quiet=True):
+            log.info("signal %s delivered after tray autostart", path)
+            return True
+    log.error("tray did not become ready in %.1fs for %s", wait_seconds, path)
+    return False
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = _parse_args(argv)
+    if args.test is not None:
+        return _run_selftest(max(1, args.test))
+    if args.stream_start or args.stream_end:
+        log_setup(config_mod.log_file_path())
+        path = "/api/stream-start" if args.stream_start else "/api/stream-end"
+        ok = signal_with_autostart(path, autostart=args.stream_start)
+        if not ok:
+            port = ipc.read_port()
+            if port is None:
+                log.error("signal %s failed: port file missing and autostart did not help", path)
+            else:
+                log.error("signal %s failed: cannot reach main on 127.0.0.1:%d", path, port)
+        return 0 if ok else 1
+
+    if not _acquire_single_instance():
+        log.info("another instance is running; exiting")
+        return 0
+
+    config = config_mod.load()
+    log_setup(config_mod.log_file_path())
+    log.info("Kaguya starting")
+    app = KaguyaApp(config)
+    app.start()
+    try:
+        tray_app.run(app, config)
+    finally:
+        app.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
