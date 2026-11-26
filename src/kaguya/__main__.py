@@ -247,25 +247,34 @@ class KaguyaApp:
         notify("Kaguya", "测试结束，隐私屏已关闭")
 
     def _on_save(self, data: dict[str, Any]) -> None:
-        dpi_cfg = data.get("dpi", {})
-        target = dpi_cfg.get("target_percent")
-        if isinstance(target, int) and target in DPI_VALUES:
+        # Accept the nested payload used by /api/status and the current page,
+        # but also the old flat payload from a cached pre-fix page.
+        def section(name: str, key: str) -> Any:
+            nested = data.get(name)
+            if isinstance(nested, dict) and key in nested:
+                return nested[key]
+            return data.get(key)
+
+        target = section("dpi", "target_percent")
+        if isinstance(target, int) and not isinstance(target, bool) and target in DPI_VALUES:
             self.config.dpi.target_percent = target
-        privacy = data.get("privacy", {})
-        method = privacy.get("method")
+        method = section("privacy", "method")
         if method in ("overlay", "monitoroff"):
             self.config.privacy.method = method
-        hotkey = data.get("hotkey", {})
-        keys = hotkey.get("keys")
+        keys = section("hotkey", "keys")
         if isinstance(keys, str) and keys:
+            changed = keys != self.config.hotkey.keys
             self.config.hotkey.keys = keys
-            self._hotkey.stop()
-            self._hotkey.start(keys)
+            if changed:
+                self._hotkey.stop()
+                self._hotkey.start(keys)
         try:
             config_mod.save(self.config)
         except OSError:
             log.exception("failed to save config")
-        notify("Kaguya", "配置已保存")
+            notify("Kaguya", "配置保存失败，请查看日志")
+            return
+        notify("Kaguya", f"配置已保存，目标缩放 {self.config.dpi.target_percent}%（下次远控生效）")
 
     def shutdown(self) -> None:
         if self._shutdown.is_set():

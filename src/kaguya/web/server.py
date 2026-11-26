@@ -53,8 +53,9 @@ function sel(){const v=[100,125,150,175,200,225,250,300,350,400,450,500];
   document.getElementById('target_percent').innerHTML=v.map(x=>`<option>${x}</option>`).join('');}
 async function save(){
   await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({target_percent:+document.getElementById('target_percent').value,
-      method:document.getElementById('method').value,keys:document.getElementById('keys').value})});
+    body:JSON.stringify({dpi:{target_percent:+document.getElementById('target_percent').value},
+      privacy:{method:document.getElementById('method').value},
+      hotkey:{keys:document.getElementById('keys').value}})});
   refresh();
 }
 async function toggle(){await fetch('/api/toggle',{method:'POST'});refresh();}
