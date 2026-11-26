@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kaguya"
+version = "0.1.0"
+description = "Sunshine + Moonlight host-side companion: privacy screen + DPI control"
+requires-python = ">=3.11"
+dependencies = [
+    "pystray>=0.19",
+    "Pillow>=10",
+]
+
+[project.scripts]
+kaguya = "kaguya.__main__:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
