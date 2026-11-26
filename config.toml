@@ -1,0 +1,21 @@
+[web]
+port = 47989
+
+[hotkey]
+keys = "ctrl+alt+b"
+
+[dpi]
+target_percent = 175
+restore = true
+
+[privacy]
+method = "overlay"
+image = ""
+
+[detect]
+ports = [47989, 47998, 48010]
+watchdog = true
+grace_seconds = 5
+
+[sunshine]
+log_path = ""
