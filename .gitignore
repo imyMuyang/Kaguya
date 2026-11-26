@@ -1,1 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec
+
+# Kaguya runtime artifacts
+kaguya.port
+kaguya.log
+.kaguya_w*
+
+# Tooling
 .kilo/
+.venv/
