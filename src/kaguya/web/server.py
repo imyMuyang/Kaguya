@@ -29,10 +29,11 @@ _INDEX = """<!doctype html>
 <style>
 body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}
 h1{font-size:20px}label{display:block;margin:12px 0 4px}input,select{width:100%;padding:6px}
-button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status{font-weight:600}
+button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status,#privacy{font-weight:600}
+.on{color:#0a7d28}.off{color:#555}
 </style></head><body>
 <h1>Kaguya 控制台</h1>
-<p>状态：<span id="status">?</span></p>
+<p>状态：<span id="status">?</span>　隐私屏：<span id="privacy">?</span></p>
 <label>目标缩放 (%)
 <select id="target_percent"></select></label>
 <label>隐私屏方式
@@ -46,6 +47,9 @@ button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status{font-weight:6
 async function refresh(){
   const s=await (await fetch('/api/status')).json();
   document.getElementById('status').textContent=s.state;
+  const pv=document.getElementById('privacy');
+  pv.textContent=s.privacy_active?'已开启':'已关闭';
+  pv.className=s.privacy_active?'on':'off';
   document.getElementById('target_percent').value=s.config.dpi.target_percent;
   document.getElementById('method').value=s.config.privacy.method;
   document.getElementById('keys').value=s.config.hotkey.keys;
@@ -92,6 +96,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(
                 {
                     "state": self.app.state_name(),
+                    "privacy_active": bool(
+                        getattr(self.app, "privacy_active", lambda: False)()
+                    ),
                     "port": self.config.web.port,
                     "config": {
                         "dpi": {"target_percent": self.config.dpi.target_percent},

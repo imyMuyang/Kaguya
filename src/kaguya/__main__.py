@@ -4,7 +4,6 @@ Modes:
   (no args)              run the tray app (main instance)
   --stream-start         prep-cmd: POST to main, exit in milliseconds
   --stream-end           prep-cmd: POST to main, exit in milliseconds
-  --test [SECONDS]       show the privacy screen for a few seconds, then restore
 """
 
 from __future__ import annotations
@@ -84,11 +83,24 @@ class KaguyaApp:
         self._state_change_cb = cb
 
     def _on_state_change(self, state: State) -> None:
+        self._notify_ui_refresh()
+
+    def _notify_ui_refresh(self) -> None:
+        """Refresh the tray after any state OR privacy-screen change.
+
+        The state machine's on_change only fires for IDLE/PENDING/STREAMING.
+        The web-only overlay toggle and the 5s test change the privacy screen
+        without a state transition, so they call this explicitly.
+        """
         if self._state_change_cb is not None:
             try:
-                self._state_change_cb(state.value)
+                self._state_change_cb(self.state_name())
             except Exception:
-                log.exception("state change callback failed")
+                log.exception("ui refresh callback failed")
+
+    def privacy_active(self) -> bool:
+        """True when the privacy screen is currently up (either method)."""
+        return self._overlay_visible()
 
     def start(self) -> None:
         # Recover from a previous crash that may have left the display off.
@@ -226,7 +238,7 @@ class KaguyaApp:
         elif decision == "start":
             threading.Thread(target=self._guarded(self.state.start), daemon=True).start()
         else:
-            notify("Kaguya", "未建立远控连接，无法打开隐私屏（可用托盘的 5 秒测试）")
+            notify("Kaguya", "未建立远控连接，无法打开隐私屏")
 
     def _overlay_visible(self) -> bool:
         """True if the privacy screen is currently up (either method)."""
@@ -248,10 +260,11 @@ class KaguyaApp:
             if self._overlay_visible():
                 self._lower_overlay()
                 notify("Kaguya", "遮罩已关闭（缩放与状态不变）")
+                self._notify_ui_refresh()
                 return
         # Opening is forbidden outside a real session. Probe outside the lock.
         if not self._remote_active():
-            notify("Kaguya", "未建立远控连接，无法打开遮罩（可用托盘的 5 秒测试）")
+            notify("Kaguya", "未建立远控连接，无法打开遮罩")
             return
         with self._lock:
             # Re-check under the lock in case a state transition raced us.
@@ -259,6 +272,7 @@ class KaguyaApp:
                 return
             if not self._raise_overlay():
                 notify("Kaguya", "遮罩开启失败，详见日志")
+        self._notify_ui_refresh()
 
     def _raise_overlay(self) -> bool:
         if self.config.privacy.method == "monitoroff":
@@ -287,38 +301,6 @@ class KaguyaApp:
                     log.exception("transition failed")
 
         return runner
-
-    def test_overlay(self, seconds: int = 5) -> None:
-        """Show the privacy screen for ``seconds`` then auto-restore. No DPI change."""
-        if self.state.streaming or self.state.pending:
-            notify("Kaguya", "正在远控中，无法执行测试")
-            return
-        # Don't trust only the state machine: a watchdog misjudgement could
-        # leave it IDLE while Sunshine is actually streaming. The aggressive
-        # overlay can disturb Sunshine's capture and drop the client.
-        if self._session is not None and self._session.alive() is True:
-            notify("Kaguya", "检测到远控会话进行中，无法执行测试")
-            return
-        threading.Thread(target=self._test_run, args=(seconds,), daemon=True).start()
-
-    def _test_run(self, seconds: int) -> None:
-        with self._lock:
-            if self.state.streaming or self.state.pending:
-                return
-            if not self._overlay.start(aggressive=False):
-                log.error("overlay unavailable for test; refusing to use monitoroff")
-                alert(
-                    "Kaguya 隐私屏测试失败",
-                    "隐私屏覆盖层启动失败，测试已取消。\n"
-                    "请查看 D:\\Kaguya\\kaguya.log 了解原因。",
-                )
-                return
-        notify("Kaguya", f"隐私屏测试开始，{seconds} 秒后自动关闭")
-        time.sleep(seconds)
-        with self._lock:
-            if self._overlay.is_available():
-                self._overlay.stop()
-        notify("Kaguya", "测试结束，隐私屏已关闭")
 
     def _on_save(self, data: dict[str, Any]) -> None:
         # Accept the nested payload used by /api/status and the current page,
@@ -381,39 +363,10 @@ def _acquire_single_instance() -> bool:
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
-def _run_selftest(seconds: int) -> int:
-    log_setup(config_mod.log_file_path())
-    overlay = Overlay()
-    log.info("selftest: showing overlay for %ss", seconds)
-    print(f"[Kaguya] 隐私屏测试：{seconds} 秒后自动关闭 ...")
-    started = overlay.start()
-    if not started:
-        # Never fall back to monitor-off in the test: a killed process would
-        # leave the display stuck off. Fail safely instead.
-        print("[Kaguya] 覆盖层不可用，跳过测试（不会关闭显示器）")
-        return 2
-    try:
-        time.sleep(seconds)
-    finally:
-        overlay.stop()
-        monitor.on()  # belt-and-suspenders: ensure the display is on
-    print("[Kaguya] 测试结束，已恢复")
-    return 0
-
-
 def _parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="kaguya", add_help=True)
     parser.add_argument("--stream-start", action="store_true")
     parser.add_argument("--stream-end", action="store_true")
-    parser.add_argument(
-        "--test",
-        nargs="?",
-        type=int,
-        const=5,
-        default=None,
-        metavar="SECONDS",
-        help="show privacy screen for SECONDS (default 5) then restore",
-    )
     return parser.parse_args(argv)
 
 
@@ -457,8 +410,6 @@ def signal_with_autostart(
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = _parse_args(argv)
-    if args.test is not None:
-        return _run_selftest(max(1, args.test))
     if args.stream_start or args.stream_end:
         log_setup(config_mod.log_file_path())
         path = "/api/stream-start" if args.stream_start else "/api/stream-end"

@@ -51,7 +51,7 @@ COLOR_WINDOW = 5
 
 ERROR_CLASS_ALREADY_EXISTS = 1410
 
-# Aggressive re-topmost: system UI (taskbar, IME candidate, Start menu) can
+# Periodic re-topmost: system UI (taskbar, IME candidate, Start menu) can
 # otherwise appear above the privacy screen on the physical display.
 TOPMOST_INTERVAL_MS = 100
 HWND_NOTOPMOST = -2
@@ -180,15 +180,13 @@ class Overlay:
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
         self._class_name = "KaguyaOverlay"
-        self._aggressive = True
 
     def is_available(self) -> bool:
         return self._hwnd is not None
 
-    def start(self, *, aggressive: bool = True) -> bool:
+    def start(self) -> bool:
         if self._thread is not None:
             return True
-        self._aggressive = aggressive
         self._ready.clear()
         self._thread = threading.Thread(target=self._run, name="overlay", daemon=True)
         self._thread.start()
@@ -282,11 +280,7 @@ class Overlay:
             user32.DestroyWindow(hwnd)
             return 0
         if message == WM_TIMER:
-            # Only push system popups down during a real remote session. Doing
-            # so during the 5s test can disturb Sunshine's capture and drop the
-            # client; the test only needs a plain topmost overlay.
-            if self._aggressive:
-                _suppress_system_windows(hwnd)
+            _suppress_system_windows(hwnd)
             user32.SetWindowPos(
                 hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
             )

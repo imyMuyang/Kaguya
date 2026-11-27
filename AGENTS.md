@@ -103,8 +103,7 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
   Moonlight 的抓屏中排除。**不要修改该常量值**。
 - 置顶定时器每 **100ms** tick 一次：先 `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`
   重新置顶，再用 `EnumWindows` 把任务栏、开始菜单、输入法候选窗等系统 UI 降到非置顶，
-  避免物理屏看到系统弹窗。测试/自检时用温和模式 `Overlay.start(aggressive=False)`，
-  否则激进置顶会干扰 Moonlight 抓屏、导致掉线。
+  避免物理屏看到系统弹窗。该压制只在真实远控会话中生效（由会话信号驱动）。
 - 拦截 `Alt+F4` / `WM_CLOSE`，防止用户误关覆盖层。
 - **禁止回退关屏（关键）**：覆盖层启动失败时**绝不** fallback 到
   `SC_MONITORPOWER` 关屏——意外黑屏比没有隐私屏更糟。改为弹**模态告警窗**
@@ -157,9 +156,9 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
   必要时 TCP 回退），而非仅看自身状态——
   - PENDING/STREAMING 时 toggle 一律停止（露出桌面）；
   - IDLE 但远控会话仍在进行时，toggle 允许重新开启（进入 STREAMING，恢复黑屏 + DPI）；
-  - IDLE 且无远控时**禁止**开屏，只提示可用托盘的 5 秒测试。
-- **测试隐私屏**：须经会话信号确认未远控，用温和模式 `Overlay.start(aggressive=False)`，
-  只开屏 N 秒后自动关闭，**不改 DPI**、不依赖主进程/托盘。
+  - IDLE 且无远控时**禁止**开屏，直接提示未建立远控连接。
+- **网页端遮罩独立切换**：`/api/toggle` 走 `toggle_overlay_only_async()`，只升/降遮罩，
+  不碰状态机与 DPI；开罩仍要求真实远控在进行。托盘菜单与热键保持 `toggle_async()` 原行为。
 - **托盘未运行时仍可开串流**：见时序第 2 步的 `signal_with_autostart()`。
 - **远控结束后自动退出**：显式 `stream-end`（Sunshine undo）与 watchdog 自动还原，
   都在复原**完成后**退出托盘主进程；手动 toggle 不退出（会话仍在进行）。
@@ -283,9 +282,6 @@ python -m kaguya
 python -m kaguya --stream-start
 python -m kaguya --stream-end
 
-# 安全测试：只开隐私屏 N 秒后自动关闭（默认 5 秒），不改 DPI
-python -m kaguya --test 5
-
 # 打包为 onedir 目录（Kaguya.exe + _internal\）
 powershell -ExecutionPolicy Bypass -File tools/build.ps1
 ```
@@ -299,8 +295,8 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
   - 同目录的 `config.toml`（便携配置）；
   - 同目录的 `SetDpi.exe`（**稳定副本，优先于 `_internal` 内的副本**，从 `vendor/SetDpi.exe` 复制）。
 - prep-cmd 应指向打包后的 `Kaguya.exe --stream-start` / `--stream-end`。
-- `--test` 用于验证遮罩层，几秒后自动恢复，避免覆盖层一直开着导致无法控制电脑；
-  测试模式不触碰 DPI，也不依赖主进程/托盘。
+- 无远控时不要直接调 `Overlay.start()` 验证遮罩：遮罩会盖住本机且没有自动恢复通道，
+  只能靠远控会话内的网页遮罩开关来检验。
 
 ## 8. 编码规范
 
@@ -324,13 +320,12 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
 ## 9. 验收清单
 
 - [ ] 远控时本机物理屏显示纯黑，Moonlight 远端画面正常，输入法/开始菜单弹窗不漏出。
-- [ ] 热键 `Ctrl+Alt+B` 可手动切换隐私屏；未远控时禁止开屏（5 秒测试除外）。
+- [ ] 热键 `Ctrl+Alt+B` 可手动切换隐私屏；未远控时禁止开屏。
 - [ ] 远控期间 DPI 切到目标值，结束后精确还原；DPI 失败不会崩溃、不弹模态窗。
 - [ ] Web 端口被占用时自动换端口，prep-cmd 仍能通过端口发现文件找到主进程。
 - [ ] 托盘未运行时 `--stream-start` 能自动拉起托盘并返回 0。
 - [ ] 第二实例启动时参数被转发给主进程并退出。
 - [ ] prep-cmd 入口毫秒级返回，不阻塞 Sunshine 流启动。
-- [ ] `--test N` 只开隐私屏 N 秒后自动关闭，不修改 DPI。
 - [ ] Sunshine 崩溃/未执行 `undo` 时，看门狗在 `grace_seconds` 后自动还原并退出。
 - [ ] `--stream-start` 后不立即黑屏，检测到真实连接才进入 STREAMING。
 - [ ] 远控中 toggle 退回 IDLE 后，仍可再次开启隐私屏。

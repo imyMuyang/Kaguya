@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import webbrowser
 from typing import Any
 
 import pystray
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from kaguya.log import get_logger, set_notifier
 
@@ -16,11 +17,34 @@ log = get_logger("tray")
 _STATE_ZH = {"idle": "空闲", "pending": "等待连接", "streaming": "远控中"}
 
 
+def format_status(state: str, privacy: bool) -> str:
+    """Menu/tooltip text showing both the session state and privacy screen."""
+    zh = _STATE_ZH.get(state, state)
+    return f"状态: {zh}　隐私屏: {'开启' if privacy else '关闭'}"
+
+
+def _load_font(size: int) -> ImageFont.ImageFont:
+    """Load a crisp Windows UI font, falling back gracefully on other systems."""
+    fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for name in ("seguisb.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(os.path.join(fonts_dir, name), size)
+        except (OSError, ValueError):
+            continue
+    return ImageFont.load_default()
+
+
 def _icon_image() -> Image.Image:
-    img = Image.new("RGB", (64, 64), (0, 0, 0))
+    # Render at 4x so the shell's 16/32px downscale keeps the glyph crisp.
+    size = 256
+    img = Image.new("RGB", (size, size), (0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.ellipse((8, 8, 56, 56), outline=(255, 255, 255), width=4)
-    draw.text((24, 22), "K", fill=(255, 255, 255))
+    draw.ellipse((16, 16, size - 16, size - 16), outline=(255, 255, 255), width=12)
+    font = _load_font(150)
+    box = draw.textbbox((0, 0), "K", font=font)
+    x = (size - (box[2] - box[0])) / 2 - box[0]
+    y = (size - (box[3] - box[1])) / 2 - box[1]
+    draw.text((x, y), "K", font=font, fill=(255, 255, 255))
     return img
 
 
@@ -28,17 +52,13 @@ def run(app: Any, config: Any) -> None:
     """Build and run the tray icon (blocks the calling thread)."""
 
     def status_item(item: Any) -> str:
-        value = app.state_name()
-        return f"状态: {_STATE_ZH.get(value, value)}"
+        return format_status(app.state_name(), app.privacy_active())
 
     def open_web(item: Any) -> None:
         webbrowser.open(f"http://127.0.0.1:{config.web.port}")
 
     def toggle(item: Any) -> None:
         app.toggle_async()
-
-    def test_overlay(item: Any) -> None:
-        app.test_overlay()
 
     def quit_app(item: Any) -> None:
         icon.stop()
@@ -48,7 +68,6 @@ def run(app: Any, config: Any) -> None:
         pystray.MenuItem(status_item, None, enabled=False),
         pystray.MenuItem("打开配置页面", open_web),
         pystray.MenuItem("切换隐私屏", toggle),
-        pystray.MenuItem("测试隐私屏 (5 秒)", test_overlay),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("退出", quit_app),
     )
@@ -59,10 +78,12 @@ def run(app: Any, config: Any) -> None:
     def on_state_change(value: str) -> None:
         # Push-based refresh so the tray keeps up with the web page (which
         # polls every 2s). update_menu re-evaluates status_item; title is the
-        # hover tooltip. pystray's title/menu setters are thread-safe on the
-        # supported Windows backend.
+        # hover tooltip. Also called after web-only overlay toggles and the
+        # 5s test, neither of which changes the state machine. Read the live
+        # privacy state here rather than trusting the passed state value.
         try:
-            icon.title = f"Kaguya - {_STATE_ZH.get(value, value)}"
+            privacy = "开启" if app.privacy_active() else "关闭"
+            icon.title = f"Kaguya - {_STATE_ZH.get(value, value)} · 隐私屏{privacy}"
             icon.update_menu()
         except Exception:
             log.exception("tray state refresh failed")
