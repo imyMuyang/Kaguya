@@ -25,7 +25,7 @@ from kaguya.core.supervisor import Supervisor
 from kaguya.log import alert, get_logger, notify, setup as log_setup
 from kaguya.tray import app as tray_app
 from kaguya.web import server as web_server
-from kaguya.winapi import dpi_fallback, launch, monitor
+from kaguya.winapi import dpi_fallback, launch, lock, monitor
 from kaguya.winapi.hotkey import Hotkey
 from kaguya.winapi.overlay import Overlay
 
@@ -43,7 +43,9 @@ class KaguyaApp:
         self._monitor_active = False
         self._dpi_active = False
         self._dpi_fallback_original: Optional[int] = None
-        self.state = StateMachine(self._enter_streaming, self._enter_idle)
+        self.state = StateMachine(
+            self._enter_streaming, self._enter_idle, on_change=self._on_state_change
+        )
         # Prefer Sunshine's own session log over the TCP table: Moonlight
         # streams over UDP, so TCP ESTABLISHED vanishes right after handshake.
         log_path = discover_log_path(config.sunshine.log_path)
@@ -67,12 +69,26 @@ class KaguyaApp:
         # Injected by the tray layer so a completed remote session can stop the
         # icon and let main() return (shutdown() alone cannot stop pystray).
         self._exit_cb: Optional[Callable[[], None]] = None
+        # Injected by the tray layer to refresh the menu/tooltip on each state
+        # change; the web page polls /api/status, the tray uses this push.
+        self._state_change_cb: Optional[Callable[[str], None]] = None
         self._exiting = False
         # Supervisor asks us to quit once watchdog auto-revert has finished.
         self._supervisor._on_after_auto_stop = self._request_exit
 
     def state_name(self) -> str:
         return self.state.state.value
+
+    def set_state_change_callback(self, cb: Callable[[str], None]) -> None:
+        """Register the tray's refresh callback for immediate state updates."""
+        self._state_change_cb = cb
+
+    def _on_state_change(self, state: State) -> None:
+        if self._state_change_cb is not None:
+            try:
+                self._state_change_cb(state.value)
+            except Exception:
+                log.exception("state change callback failed")
 
     def start(self) -> None:
         # Recover from a previous crash that may have left the display off.
@@ -165,6 +181,14 @@ class KaguyaApp:
         # before we stop the HTTP server and the icon.
         def finish() -> None:
             time.sleep(0.4)
+            # Lock while we still own the interactive desktop. LockWorkStation
+            # is asynchronous and returns immediately, so this cannot delay
+            # the tray shutdown. Restoration has already completed by now.
+            if self.config.privacy.lock_after_stream:
+                try:
+                    lock.lock_workstation()
+                except Exception:
+                    log.exception("workstation lock failed")
             cb = self._exit_cb
             if cb is not None:
                 try:
@@ -203,6 +227,56 @@ class KaguyaApp:
             threading.Thread(target=self._guarded(self.state.start), daemon=True).start()
         else:
             notify("Kaguya", "未建立远控连接，无法打开隐私屏（可用托盘的 5 秒测试）")
+
+    def _overlay_visible(self) -> bool:
+        """True if the privacy screen is currently up (either method)."""
+        if self.config.privacy.method == "monitoroff":
+            return self._monitor_active
+        return self._overlay.is_available()
+
+    def toggle_overlay_only_async(self) -> None:
+        """Web-button toggle: only raise/lower the privacy screen.
+
+        Deliberately bypasses the state machine and DPI so a user can hide or
+        reveal the desktop during a session without changing the scaling.
+        Opening still requires a live remote session, same as the hotkey.
+        """
+        threading.Thread(target=self._toggle_overlay_only, daemon=True).start()
+
+    def _toggle_overlay_only(self) -> None:
+        with self._lock:
+            if self._overlay_visible():
+                self._lower_overlay()
+                notify("Kaguya", "遮罩已关闭（缩放与状态不变）")
+                return
+        # Opening is forbidden outside a real session. Probe outside the lock.
+        if not self._remote_active():
+            notify("Kaguya", "未建立远控连接，无法打开遮罩（可用托盘的 5 秒测试）")
+            return
+        with self._lock:
+            # Re-check under the lock in case a state transition raced us.
+            if self._overlay_visible():
+                return
+            if not self._raise_overlay():
+                notify("Kaguya", "遮罩开启失败，详见日志")
+
+    def _raise_overlay(self) -> bool:
+        if self.config.privacy.method == "monitoroff":
+            self._monitor.start()
+            self._monitor_active = True
+            return True
+        if not self._overlay.start():
+            log.error("overlay unavailable for manual raise")
+            return False
+        return True
+
+    def _lower_overlay(self) -> None:
+        if self.config.privacy.method == "monitoroff":
+            if self._monitor_active:
+                self._monitor.stop()
+                self._monitor_active = False
+        elif self._overlay.is_available():
+            self._overlay.stop()
 
     def _guarded(self, fn):
         def runner() -> None:
@@ -261,6 +335,9 @@ class KaguyaApp:
         method = section("privacy", "method")
         if method in ("overlay", "monitoroff"):
             self.config.privacy.method = method
+        lock_after = section("privacy", "lock_after_stream")
+        if isinstance(lock_after, bool):
+            self.config.privacy.lock_after_stream = lock_after
         keys = section("hotkey", "keys")
         if isinstance(keys, str) and keys:
             changed = keys != self.config.hotkey.keys
@@ -274,7 +351,11 @@ class KaguyaApp:
             log.exception("failed to save config")
             notify("Kaguya", "配置保存失败，请查看日志")
             return
-        notify("Kaguya", f"配置已保存，目标缩放 {self.config.dpi.target_percent}%（下次远控生效）")
+        lock_hint = "远控结束后锁屏：开" if self.config.privacy.lock_after_stream else "远控结束后锁屏：关"
+        notify(
+            "Kaguya",
+            f"配置已保存，目标缩放 {self.config.dpi.target_percent}%（下次远控生效）；{lock_hint}",
+        )
 
     def shutdown(self) -> None:
         if self._shutdown.is_set():

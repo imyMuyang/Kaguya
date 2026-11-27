@@ -43,9 +43,11 @@ class StateMachine:
         self,
         on_enter_streaming: Callable[[], None],
         on_enter_idle: Callable[[], None],
+        on_change: Callable[[State], None] | None = None,
     ) -> None:
         self._on_streaming = on_enter_streaming
         self._on_idle = on_enter_idle
+        self._on_change = on_change
         self._state = State.IDLE
         self._lock = threading.Lock()
 
@@ -68,6 +70,7 @@ class StateMachine:
                 return False
             self._state = State.PENDING
         log.info("state -> PENDING (waiting for client)")
+        self._notify_change()
         return True
 
     def start(self) -> bool:
@@ -77,6 +80,7 @@ class StateMachine:
                 return False
             self._state = State.STREAMING
         log.info("state -> STREAMING")
+        self._notify_change()
         self._safe(self._on_streaming)
         return True
 
@@ -87,6 +91,7 @@ class StateMachine:
                 return False
             self._state = State.IDLE
         log.info("state -> IDLE")
+        self._notify_change()
         self._safe(self._on_idle)
         return True
 
@@ -95,6 +100,14 @@ class StateMachine:
             self.stop()
         else:
             self.start()
+
+    def _notify_change(self) -> None:
+        """Tell observers (e.g. the tray icon) that the state changed.
+
+        Called outside ``self._lock`` so a callback may safely query state.
+        """
+        if self._on_change is not None:
+            self._safe(lambda: self._on_change(self._state))
 
     @staticmethod
     def _safe(fn: Callable[[], None]) -> None:

@@ -39,8 +39,9 @@ button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status{font-weight:6
 <select id="method"><option value="overlay">overlay</option>
 <option value="monitoroff">monitoroff</option></select></label>
 <label>全局热键<input id="keys" placeholder="ctrl+alt+b"></label>
+<label style="display:flex;align-items:center;gap:8px"><input id="lock_after_stream" type="checkbox" style="width:auto">远控结束后锁定屏幕</label>
 <button onclick="save()">保存配置</button>
-<button onclick="toggle()">切换隐私屏</button>
+<button onclick="toggle()">开/关遮罩</button>
 <script>
 async function refresh(){
   const s=await (await fetch('/api/status')).json();
@@ -48,13 +49,15 @@ async function refresh(){
   document.getElementById('target_percent').value=s.config.dpi.target_percent;
   document.getElementById('method').value=s.config.privacy.method;
   document.getElementById('keys').value=s.config.hotkey.keys;
+  document.getElementById('lock_after_stream').checked=s.config.privacy.lock_after_stream;
 }
 function sel(){const v=[100,125,150,175,200,225,250,300,350,400,450,500];
   document.getElementById('target_percent').innerHTML=v.map(x=>`<option>${x}</option>`).join('');}
 async function save(){
   await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({dpi:{target_percent:+document.getElementById('target_percent').value},
-      privacy:{method:document.getElementById('method').value},
+      privacy:{method:document.getElementById('method').value,
+        lock_after_stream:document.getElementById('lock_after_stream').checked},
       hotkey:{keys:document.getElementById('keys').value}})});
   refresh();
 }
@@ -92,7 +95,10 @@ class _Handler(BaseHTTPRequestHandler):
                     "port": self.config.web.port,
                     "config": {
                         "dpi": {"target_percent": self.config.dpi.target_percent},
-                        "privacy": {"method": self.config.privacy.method},
+                        "privacy": {
+                            "method": self.config.privacy.method,
+                            "lock_after_stream": self.config.privacy.lock_after_stream,
+                        },
                         "hotkey": {"keys": self.config.hotkey.keys},
                     },
                 }
@@ -112,7 +118,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.app.stop_streaming_async(exit_after=True)
             self._json({"ok": True})
         elif path == "/api/toggle":
-            self.app.toggle_async()
+            # Web button only raises/lowers the privacy screen; DPI and the
+            # state machine are untouched. Tray menu and hotkey still use
+            # toggle_async() via the app directly.
+            self.app.toggle_overlay_only_async()
             self._json({"ok": True})
         elif path == "/api/save":
             try:

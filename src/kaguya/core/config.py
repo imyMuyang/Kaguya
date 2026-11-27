@@ -44,6 +44,9 @@ class DpiConfig:
 class PrivacyConfig:
     method: str = "overlay"
     image: str = ""
+    # Lock the Windows workstation after a remote session ends and the
+    # privacy screen/DPI have been restored. Enabled by default.
+    lock_after_stream: bool = True
 
 
 @dataclass
@@ -129,6 +132,8 @@ def _coerce(raw: dict[str, Any]) -> Config:
             cfg.privacy.method = method
         if isinstance(privacy.get("image"), str):
             cfg.privacy.image = privacy["image"]
+        if isinstance(privacy.get("lock_after_stream"), bool):
+            cfg.privacy.lock_after_stream = privacy["lock_after_stream"]
     detect = raw.get("detect", {})
     if isinstance(detect, dict):
         ports = detect.get("ports")
@@ -174,6 +179,7 @@ def _dump(cfg: Config) -> str:
         "[privacy]",
         f'method = "{cfg.privacy.method}"',
         f'image = "{cfg.privacy.image}"',
+        f"lock_after_stream = {str(cfg.privacy.lock_after_stream).lower()}",
         "",
         "[detect]",
         "ports = [" + ", ".join(str(p) for p in cfg.detect.ports) + "]",
