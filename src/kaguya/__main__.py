@@ -254,25 +254,41 @@ class KaguyaApp:
                 return
         # Opening is forbidden outside a real session. Probe outside the lock.
         if not self._remote_active():
-            notify("Kaguya", "未建立远控连接，无法打开遮罩")
+            alert(
+                "Kaguya 隐私屏",
+                "未建立远控连接，无法开启隐私屏。\n"
+                "请先启动远控串流，再尝试开启。",
+            )
             return
         with self._lock:
             # Re-check under the lock in case a state transition raced us.
             if self._overlay_visible():
                 return
-            if not self._raise_overlay():
-                notify("Kaguya", "遮罩开启失败，详见日志")
+            started = self._raise_overlay()
+        if not started:
+            alert(
+                "Kaguya 隐私屏失败",
+                "隐私屏覆盖层启动失败，未能开启隐私屏。\n"
+                "请查看 D:\\Kaguya\\kaguya.log 了解原因。",
+            )
+            return
         self._notify_ui_refresh()
 
     def _raise_overlay(self) -> bool:
-        if self.config.privacy.method == "monitoroff":
-            self._monitor.start()
-            self._monitor_active = True
+        # Any failure is reported to the caller so it can show a modal dialog;
+        # never leave the user guessing why the privacy screen did not appear.
+        try:
+            if self.config.privacy.method == "monitoroff":
+                self._monitor.start()
+                self._monitor_active = True
+                return True
+            if not self._overlay.start():
+                log.error("overlay unavailable for manual raise")
+                return False
             return True
-        if not self._overlay.start():
-            log.error("overlay unavailable for manual raise")
+        except Exception:
+            log.exception("manual overlay raise failed")
             return False
-        return True
 
     def _lower_overlay(self) -> None:
         if self.config.privacy.method == "monitoroff":

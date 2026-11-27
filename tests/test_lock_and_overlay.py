@@ -71,13 +71,29 @@ class OverlayOnlyTests(unittest.TestCase):
         import kaguya.__main__ as m
         return m
 
-    def test_raise_denied_without_remote(self):
+    def test_raise_denied_without_remote_alerts(self):
         m = self._app_module()
         app = _make_app(m, remote=False)
-        with mock.patch.object(m, "notify") as notify:
+        with mock.patch.object(m, "alert") as alert:
             app._toggle_overlay_only()
         app._overlay.start.assert_not_called()
-        self.assertIn("未建立远控连接", notify.call_args[0][1])
+        self.assertIn("未建立远控连接", alert.call_args[0][1])
+
+    def test_overlay_start_failure_alerts(self):
+        m = self._app_module()
+        app = _make_app(m, remote=True)
+        app._overlay.start.return_value = False
+        with mock.patch.object(m, "alert") as alert:
+            app._toggle_overlay_only()
+        self.assertIn("启动失败", alert.call_args[0][1])
+
+    def test_overlay_start_exception_alerts(self):
+        m = self._app_module()
+        app = _make_app(m, remote=True)
+        app._overlay.start.side_effect = RuntimeError("boom")
+        with mock.patch.object(m, "alert") as alert:
+            app._toggle_overlay_only()  # must not raise
+        self.assertIn("启动失败", alert.call_args[0][1])
 
     def test_raise_with_remote_does_not_touch_state(self):
         m = self._app_module()

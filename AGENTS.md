@@ -156,7 +156,7 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
   `toggle_overlay_only_async()`，只升/降遮罩，**不碰状态机与 DPI**。状态与 DPI 只由
   Sunshine 会话生命周期驱动，避免手动切罩后状态/缩放错位。
   - 开罩仍以**真实远控是否在进行**为准（`_remote_active()`：会话信号优先，必要时 TCP 回退）；
-  - IDLE 且无远控时**禁止**开罩，直接提示未建立远控连接。
+  - IDLE 且无远控时**禁止**开罩，弹模态窗告知用户；覆盖层启动失败或抛异常同样弹窗，不静默失败。
 - **托盘未运行时仍可开串流**：见时序第 2 步的 `signal_with_autostart()`。
 - **远控结束后自动退出**：显式 `stream-end`（Sunshine undo）与 watchdog 自动还原，
   都在复原**完成后**退出托盘主进程；手动 toggle 不退出（会话仍在进行）。
@@ -318,7 +318,7 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
 ## 9. 验收清单
 
 - [ ] 远控时本机物理屏显示纯黑，Moonlight 远端画面正常，输入法/开始菜单弹窗不漏出。
-- [ ] 热键 `Ctrl+Alt+B`、托盘菜单、Web 按钮都可切换遮罩，且状态与 DPI 不变；未远控时禁止开罩。
+- [ ] 热键 `Ctrl+Alt+B`、托盘菜单、Web 按钮都可切换遮罩，且状态与 DPI 不变；未远控禁止开罩并弹窗告知。
 - [ ] 远控期间 DPI 切到目标值，结束后精确还原；DPI 失败不会崩溃、不弹模态窗。
 - [ ] Web 端口被占用时自动换端口，prep-cmd 仍能通过端口发现文件找到主进程。
 - [ ] 托盘未运行时 `--stream-start` 能自动拉起托盘并返回 0。
