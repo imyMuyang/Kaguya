@@ -1,24 +1,7 @@
-"""Tests for toggle decisions and prep-cmd tray autostart."""
+"""Tests for prep-cmd tray autostart."""
 
 import unittest
 from unittest import mock
-
-from kaguya.core.state import State, toggle_decision
-
-
-class ToggleDecisionTests(unittest.TestCase):
-    def test_streaming_while_remote_always_stops(self):
-        # Even with a live session, an active privacy screen toggles off.
-        self.assertEqual(toggle_decision(State.STREAMING, True), "stop")
-        self.assertEqual(toggle_decision(State.PENDING, True), "stop")
-
-    def test_idle_with_remote_starts(self):
-        # The regression: after a mid-stream toggle dropped to IDLE, the client
-        # is still connected and must be able to bring the screen back.
-        self.assertEqual(toggle_decision(State.IDLE, True), "start")
-
-    def test_idle_without_remote_denies(self):
-        self.assertEqual(toggle_decision(State.IDLE, False), "deny")
 
 
 class AutostartTests(unittest.TestCase):

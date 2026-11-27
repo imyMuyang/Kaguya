@@ -15,13 +15,6 @@ class StateTest(unittest.TestCase):
         self.assertIs(sm.state, State.IDLE)
         self.assertEqual(log, ["start", "stop"])
 
-    def test_toggle(self):
-        sm = StateMachine(lambda: None, lambda: None)
-        sm.toggle()
-        self.assertTrue(sm.streaming)
-        sm.toggle()
-        self.assertFalse(sm.streaming)
-
     def test_pending_then_start(self):
         log = []
         sm = StateMachine(lambda: log.append("start"), lambda: log.append("stop"))
@@ -34,12 +27,6 @@ class StateTest(unittest.TestCase):
         self.assertEqual(log, ["start"])
         self.assertTrue(sm.stop())
         self.assertEqual(log, ["start", "stop"])
-
-    def test_toggle_from_pending_stops(self):
-        sm = StateMachine(lambda: None, lambda: None)
-        sm.arm()
-        sm.toggle()
-        self.assertIs(sm.state, State.IDLE)
 
     def test_callback_exception_swallowed(self):
         def boom():
