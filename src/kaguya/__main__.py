@@ -24,7 +24,7 @@ from kaguya.core.supervisor import Supervisor
 from kaguya.log import alert, get_logger, notify, setup as log_setup
 from kaguya.tray import app as tray_app
 from kaguya.web import server as web_server
-from kaguya.winapi import dpi_fallback, launch, lock, monitor
+from kaguya.winapi import dpi_awareness, dpi_fallback, launch, lock, monitor
 from kaguya.winapi.hotkey import Hotkey
 from kaguya.winapi.overlay import Overlay
 
@@ -409,6 +409,9 @@ def signal_with_autostart(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    # Must run before any HWND exists: otherwise OS-rendered popup menus (the
+    # tray menu) get bitmap-stretched at 150% scaling and the text looks blurry.
+    dpi_awareness.enable()
     args = _parse_args(argv)
     if args.stream_start or args.stream_end:
         log_setup(config_mod.log_file_path())
