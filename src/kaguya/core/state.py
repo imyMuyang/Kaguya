@@ -22,22 +22,6 @@ class State(Enum):
     STREAMING = "streaming"
 
 
-def toggle_decision(state: State, remote_active: bool) -> str:
-    """What a manual privacy-screen toggle should do.
-
-    * active session (PENDING/STREAMING) -> always stop (reveal the desktop).
-    * IDLE with a live remote session -> start (re-arm the privacy screen).
-    * IDLE without a remote session -> deny, keep the desktop visible.
-
-    A remote session is detected from Sunshine's log/process (or TCP fallback),
-    not from our own state: toggling off during a stream sets our state to IDLE
-    while the remote client is still connected, so state alone cannot tell.
-    """
-    if state in (State.STREAMING, State.PENDING):
-        return "stop"
-    return "start" if remote_active else "deny"
-
-
 class StateMachine:
     def __init__(
         self,
@@ -94,12 +78,6 @@ class StateMachine:
         self._notify_change()
         self._safe(self._on_idle)
         return True
-
-    def toggle(self) -> None:
-        if self._state in (State.STREAMING, State.PENDING):
-            self.stop()
-        else:
-            self.start()
 
     def _notify_change(self) -> None:
         """Tell observers (e.g. the tray icon) that the state changed.

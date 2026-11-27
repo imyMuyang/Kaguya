@@ -58,7 +58,7 @@ def run(app: Any, config: Any) -> None:
         webbrowser.open(f"http://127.0.0.1:{config.web.port}")
 
     def toggle(item: Any) -> None:
-        app.toggle_async()
+        app.toggle_overlay_only_async()
 
     def quit_app(item: Any) -> None:
         icon.stop()
@@ -78,9 +78,9 @@ def run(app: Any, config: Any) -> None:
     def on_state_change(value: str) -> None:
         # Push-based refresh so the tray keeps up with the web page (which
         # polls every 2s). update_menu re-evaluates status_item; title is the
-        # hover tooltip. Also called after web-only overlay toggles and the
-        # 5s test, neither of which changes the state machine. Read the live
-        # privacy state here rather than trusting the passed state value.
+        # hover tooltip. Also called after manual overlay toggles, which do not
+        # change the state machine. Read the live privacy state here rather
+        # than trusting the passed state value.
         try:
             privacy = "开启" if app.privacy_active() else "关闭"
             icon.title = f"Kaguya - {_STATE_ZH.get(value, value)} · 隐私屏{privacy}"

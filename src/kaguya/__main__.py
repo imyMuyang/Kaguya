@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from kaguya.core import config as config_mod
 from kaguya.core import detect, ipc
 from kaguya.core.config import Config, DPI_VALUES
-from kaguya.core.state import State, StateMachine, toggle_decision
+from kaguya.core.state import State, StateMachine
 from kaguya.core.sunshine import SunshineSession, discover_log_path
 from kaguya.core.supervisor import Supervisor
 from kaguya.log import alert, get_logger, notify, setup as log_setup
@@ -156,7 +156,7 @@ class KaguyaApp:
             self._overlay.stop()
 
     def _on_hotkey(self) -> None:
-        self.toggle_async()
+        self.toggle_overlay_only_async()
 
     def start_streaming_async(self) -> None:
         # Arm only: the supervisor activates once a real connection appears.
@@ -165,8 +165,9 @@ class KaguyaApp:
     def stop_streaming_async(self, exit_after: bool = False) -> None:
         """Stop the session and restore privacy/DPI.
 
-        ``exit_after`` is set only for an explicit Sunshine undo, never for a
-        manual toggle, so a user revealing the desktop mid-session stays alive.
+        ``exit_after`` is set only for an explicit Sunshine undo. Manual overlay
+        toggles never touch the state machine, so revealing the desktop mid-session
+        leaves the session alive.
         """
         def run() -> None:
             with self._lock:
@@ -228,18 +229,6 @@ class KaguyaApp:
             log.exception("remote probe failed")
             return False
 
-    def toggle_async(self) -> None:
-        # Re-enable the privacy screen while a remote session is live, even if
-        # a previous toggle dropped us to IDLE. Outside a session, opening is
-        # still forbidden (the 5s test is the only exception).
-        decision = toggle_decision(self.state.state, self._remote_active())
-        if decision == "stop":
-            threading.Thread(target=self._guarded(self.state.stop), daemon=True).start()
-        elif decision == "start":
-            threading.Thread(target=self._guarded(self.state.start), daemon=True).start()
-        else:
-            notify("Kaguya", "未建立远控连接，无法打开隐私屏")
-
     def _overlay_visible(self) -> bool:
         """True if the privacy screen is currently up (either method)."""
         if self.config.privacy.method == "monitoroff":
@@ -247,11 +236,12 @@ class KaguyaApp:
         return self._overlay.is_available()
 
     def toggle_overlay_only_async(self) -> None:
-        """Web-button toggle: only raise/lower the privacy screen.
+        """Toggle just the privacy screen (tray / hotkey / Web share this path).
 
         Deliberately bypasses the state machine and DPI so a user can hide or
         reveal the desktop during a session without changing the scaling.
-        Opening still requires a live remote session, same as the hotkey.
+        State and DPI are driven only by the Sunshine session lifecycle.
+        Opening still requires a live remote session.
         """
         threading.Thread(target=self._toggle_overlay_only, daemon=True).start()
 

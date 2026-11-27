@@ -43,7 +43,7 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
                  │  (python -m kaguya / Kaguya.exe)                │
                  │                                                │
   托盘图标 ──────▶│  tray/app.py (pystray)                         │
-                 │        │  set_exit_callback / toggle            │
+                 │        │  set_exit_callback / toggle_overlay_only_async
                  │        ▼                                       │
                  │  core/state.py (IDLE/PENDING/STREAMING)         │
                  │        │              │                        │
@@ -152,13 +152,11 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
 - **PENDING 等待**：`--stream-start` 只把状态置为 `PENDING`（不黑屏、不切 DPI）；supervisor
   每 1s 探测，直到出现真实连接才 `PENDING→STREAMING` 生效。`--stream-end` 在 PENDING 或
   STREAMING 下都直接回 IDLE。这样「先开应用、后连客户端」时不会过早黑屏。
-- **手动切换隐私屏（toggle）**：以**真实远控是否在进行**为准（`_remote_active()`：会话信号优先，
-  必要时 TCP 回退），而非仅看自身状态——
-  - PENDING/STREAMING 时 toggle 一律停止（露出桌面）；
-  - IDLE 但远控会话仍在进行时，toggle 允许重新开启（进入 STREAMING，恢复黑屏 + DPI）；
-  - IDLE 且无远控时**禁止**开屏，直接提示未建立远控连接。
-- **网页端遮罩独立切换**：`/api/toggle` 走 `toggle_overlay_only_async()`，只升/降遮罩，
-  不碰状态机与 DPI；开罩仍要求真实远控在进行。托盘菜单与热键保持 `toggle_async()` 原行为。
+- **手动切换隐私屏（三条入口统一）**：托盘菜单、热键 `Ctrl+Alt+B`、网页按钮都走
+  `toggle_overlay_only_async()`，只升/降遮罩，**不碰状态机与 DPI**。状态与 DPI 只由
+  Sunshine 会话生命周期驱动，避免手动切罩后状态/缩放错位。
+  - 开罩仍以**真实远控是否在进行**为准（`_remote_active()`：会话信号优先，必要时 TCP 回退）；
+  - IDLE 且无远控时**禁止**开罩，直接提示未建立远控连接。
 - **托盘未运行时仍可开串流**：见时序第 2 步的 `signal_with_autostart()`。
 - **远控结束后自动退出**：显式 `stream-end`（Sunshine undo）与 watchdog 自动还原，
   都在复原**完成后**退出托盘主进程；手动 toggle 不退出（会话仍在进行）。
@@ -186,7 +184,7 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
 ### 4.7 全局热键
 
 - 使用 `RegisterHotKey` + **隐藏消息窗口**（独立线程跑 `GetMessage` 循环）。
-- 默认热键 `Ctrl+Alt+B`，用于手动切换隐私屏（调试/应急）。
+- 默认热键 `Ctrl+Alt+B`，与托盘菜单、网页按钮同一通路：只切遮罩，不改状态与 DPI。
 - 不引入 `pywin32`，全部走 `ctypes`。
 
 ## 5. 目录结构（当前实际结构）
@@ -205,7 +203,7 @@ Kaguya/
 │  ├─ log.py                       # 文件日志 + 托盘气泡 + 模态告警(alert)
 │  ├─ core/
 │  │  ├─ config.py                 # TOML 读写 + DPI_VALUES
-│  │  ├─ state.py                  # 状态机 IDLE / PENDING / STREAMING + toggle_decision
+│  │  ├─ state.py                  # 状态机 IDLE / PENDING / STREAMING + on_change 回调
 │  │  ├─ supervisor.py             # PENDING 激活(1s) 与看门狗巡检(2s)
 │  │  ├─ sunshine.py               # sunshine.log 会话解析 + 日志发现 + 进程检查
 │  │  ├─ detect.py                 # TCP/UDP 端口探测（会话信号不可用时的回退）
@@ -320,7 +318,7 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
 ## 9. 验收清单
 
 - [ ] 远控时本机物理屏显示纯黑，Moonlight 远端画面正常，输入法/开始菜单弹窗不漏出。
-- [ ] 热键 `Ctrl+Alt+B` 可手动切换隐私屏；未远控时禁止开屏。
+- [ ] 热键 `Ctrl+Alt+B`、托盘菜单、Web 按钮都可切换遮罩，且状态与 DPI 不变；未远控时禁止开罩。
 - [ ] 远控期间 DPI 切到目标值，结束后精确还原；DPI 失败不会崩溃、不弹模态窗。
 - [ ] Web 端口被占用时自动换端口，prep-cmd 仍能通过端口发现文件找到主进程。
 - [ ] 托盘未运行时 `--stream-start` 能自动拉起托盘并返回 0。
@@ -328,7 +326,7 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
 - [ ] prep-cmd 入口毫秒级返回，不阻塞 Sunshine 流启动。
 - [ ] Sunshine 崩溃/未执行 `undo` 时，看门狗在 `grace_seconds` 后自动还原并退出。
 - [ ] `--stream-start` 后不立即黑屏，检测到真实连接才进入 STREAMING。
-- [ ] 远控中 toggle 退回 IDLE 后，仍可再次开启隐私屏。
+- [ ] 远控中反复开关遮罩后，状态仍为 STREAMING、DPI 不变，可再次开罩。
 - [ ] 覆盖层启动失败时弹模态告警而非关屏。
 - [ ] 远控结束复原后 Kaguya 自动退出；再次启动无 `_MEI` 清理弹窗。
 - [ ] `SetDpi.exe` 缺失时提示清晰、不崩溃，且部署目录有稳定副本。

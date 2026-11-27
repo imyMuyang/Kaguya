@@ -125,9 +125,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.app.stop_streaming_async(exit_after=True)
             self._json({"ok": True})
         elif path == "/api/toggle":
-            # Web button only raises/lowers the privacy screen; DPI and the
-            # state machine are untouched. Tray menu and hotkey still use
-            # toggle_async() via the app directly.
+            # Tray menu, hotkey and Web button share this path: it only
+            # raises/lowers the privacy screen; DPI and the state machine
+            # are untouched.
             self.app.toggle_overlay_only_async()
             self._json({"ok": True})
         elif path == "/api/save":
