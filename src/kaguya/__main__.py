@@ -432,6 +432,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     config = config_mod.load()
     log_setup(config_mod.log_file_path())
     log.info("Kaguya starting")
+    log.info("DPI awareness = %d (2=per-monitor, 0=unaware)", dpi_awareness.current_awareness())
     app = KaguyaApp(config)
     app.start()
     try:
