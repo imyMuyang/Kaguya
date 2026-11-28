@@ -11,12 +11,18 @@ Routes:
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 
+from PIL import Image
+
+from kaguya.core import config as config_mod
 from kaguya.core import ipc
 from kaguya.core.config import Config
 from kaguya.log import get_logger
@@ -30,8 +36,13 @@ _INDEX = """<!doctype html>
 body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}
 h1{font-size:20px}label{display:block;margin:12px 0 4px}input,select{width:100%;padding:6px}
 button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status,#privacy{font-weight:600}
-.on{color:#0a7d28}.off{color:#555}
+.on{color:#0a7d28}.off{color:#555}.hint{font-size:12px;color:#666;margin:4px 0 0}
+#toast{position:fixed;right:20px;bottom:20px;padding:10px 16px;border-radius:6px;
+  background:#0a7d28;color:#fff;font-weight:600;opacity:0;pointer-events:none;
+  transition:opacity .25s;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+#toast.show{opacity:1}#toast.err{background:#c62828}
 </style></head><body>
+<div id="toast"></div>
 <h1>Kaguya 控制台</h1>
 <p>状态：<span id="status">?</span>　隐私屏：<span id="privacy">?</span></p>
 <label>目标缩放 (%)
@@ -39,31 +50,76 @@ button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status,#privacy{font
 <label>隐私屏方式
 <select id="method"><option value="overlay">overlay</option>
 <option value="monitoroff">monitoroff</option></select></label>
+<label>遮罩图片（留空 = 纯黑）
+<input id="image" placeholder="images/wallpaper.png 或 D:/img/a.png"></label>
+<p class="hint">相对路径基于 Kaguya 目录；支持 PNG/JPG/BMP/GIF/WebP。图片强制不透明，不会漏出桌面。</p>
+<label>图片显示方式
+<select id="image_mode">
+<option value="cover">铺满裁剪（cover）</option>
+<option value="center">居中原尺寸（center）</option>
+<option value="stretch">拉伸填满（stretch）</option>
+</select></label>
+<label>上传图片文件
+<input id="image_file" type="file" accept="image/png,image/jpeg,image/bmp,image/gif,image/webp"></label>
+<button onclick="upload()">上传并应用</button>
 <label>全局热键<input id="keys" placeholder="ctrl+alt+b"></label>
 <label style="display:flex;align-items:center;gap:8px"><input id="lock_after_stream" type="checkbox" style="width:auto">远控结束后锁定屏幕</label>
 <button onclick="save()">保存配置</button>
 <button onclick="toggle()">开/关遮罩</button>
 <script>
+function setVal(id,v){const e=document.getElementById(id);if(document.activeElement!==e)e.value=v;}
 async function refresh(){
   const s=await (await fetch('/api/status')).json();
   document.getElementById('status').textContent=s.state;
   const pv=document.getElementById('privacy');
   pv.textContent=s.privacy_active?'已开启':'已关闭';
   pv.className=s.privacy_active?'on':'off';
-  document.getElementById('target_percent').value=s.config.dpi.target_percent;
-  document.getElementById('method').value=s.config.privacy.method;
-  document.getElementById('keys').value=s.config.hotkey.keys;
+  setVal('target_percent',s.config.dpi.target_percent);
+  setVal('method',s.config.privacy.method);
+  setVal('image',s.config.privacy.image||'');
+  setVal('image_mode',s.config.privacy.image_mode||'cover');
+  setVal('keys',s.config.hotkey.keys);
   document.getElementById('lock_after_stream').checked=s.config.privacy.lock_after_stream;
 }
 function sel(){const v=[100,125,150,175,200,225,250,300,350,400,450,500];
   document.getElementById('target_percent').innerHTML=v.map(x=>`<option>${x}</option>`).join('');}
+let toastTimer=null;
+function toast(msg,isErr){
+  const t=document.getElementById('toast');
+  t.textContent=msg;t.className='show'+(isErr?' err':'');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{t.className='';},3000);
+}
 async function save(){
-  await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({dpi:{target_percent:+document.getElementById('target_percent').value},
-      privacy:{method:document.getElementById('method').value,
-        lock_after_stream:document.getElementById('lock_after_stream').checked},
-      hotkey:{keys:document.getElementById('keys').value}})});
+  try{
+    const r=await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({dpi:{target_percent:+document.getElementById('target_percent').value},
+        privacy:{method:document.getElementById('method').value,
+          image:document.getElementById('image').value,
+          image_mode:document.getElementById('image_mode').value,
+          lock_after_stream:document.getElementById('lock_after_stream').checked},
+        hotkey:{keys:document.getElementById('keys').value}})});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    toast('✓ 配置已保存');
+  }catch(e){toast('保存失败：'+e.message,true);}
   refresh();
+}
+async function upload(){
+  const f=document.getElementById('image_file').files[0];
+  if(!f){alert('请先选择图片文件');return;}
+  if(f.size>20*1024*1024){alert('图片不能超过 20MB');return;}
+  const data=await new Promise((ok,bad)=>{
+    const r=new FileReader();
+    r.onload=()=>ok(String(r.result).split(',')[1]);
+    r.onerror=bad;
+    r.readAsDataURL(f);
+  });
+  const resp=await fetch('/api/image',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:f.name,data:data})});
+  const out=await resp.json();
+  if(!resp.ok){alert(out.error||'上传失败');return;}
+  document.getElementById('image').value=out.path;
+  await save();
 }
 async function toggle(){await fetch('/api/toggle',{method:'POST'});refresh();}
 sel();refresh();setInterval(refresh,2000);
@@ -104,6 +160,8 @@ class _Handler(BaseHTTPRequestHandler):
                         "dpi": {"target_percent": self.config.dpi.target_percent},
                         "privacy": {
                             "method": self.config.privacy.method,
+                            "image": self.config.privacy.image,
+                            "image_mode": self.config.privacy.image_mode,
                             "lock_after_stream": self.config.privacy.lock_after_stream,
                         },
                         "hotkey": {"keys": self.config.hotkey.keys},
@@ -130,6 +188,46 @@ class _Handler(BaseHTTPRequestHandler):
             # are untouched.
             self.app.toggle_overlay_only_async()
             self._json({"ok": True})
+        elif path == "/api/image":
+            # Upload a local image into <runtime dir>/images and return the
+            # relative path to put into privacy.image. Base64 JSON avoids
+            # hand-rolling multipart parsing (the cgi module is gone in 3.13+).
+            try:
+                payload = json.loads(raw or b"{}")
+            except json.JSONDecodeError:
+                self._send(400, b"bad json")
+                return
+            name, data = payload.get("name"), payload.get("data")
+            if not isinstance(name, str) or not isinstance(data, str):
+                self._send(400, b"bad image payload")
+                return
+            simple = name.replace("\\", "/").split("/")[-1]
+            # Keep Unicode (e.g. Chinese) names; drop Windows-invalid chars.
+            stem = "".join(
+                c for c in simple if c not in '<>:"/\\|?*' and ord(c) >= 32
+            ).strip(" .")[:60] or "image"
+            base, ext = Path(stem).stem, Path(stem).suffix.lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"):
+                ext = ".png"
+            try:
+                content = base64.b64decode(data, validate=True)
+            except Exception:
+                self._send(400, b"bad base64")
+                return
+            if len(content) > 20 * 1024 * 1024:
+                self._send(413, b"image too large")
+                return
+            try:
+                with Image.open(io.BytesIO(content)) as probe:
+                    probe.verify()
+            except Exception:
+                self._send(400, b"not a valid image")
+                return
+            image_dir = config_mod.runtime_dir() / "images"
+            image_dir.mkdir(parents=True, exist_ok=True)
+            filename = base + ext
+            (image_dir / filename).write_bytes(content)
+            self._json({"ok": True, "path": f"images/{filename}"})
         elif path == "/api/save":
             try:
                 data = json.loads(raw or b"{}")
