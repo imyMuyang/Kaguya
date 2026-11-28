@@ -109,7 +109,14 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
   `SC_MONITORPOWER` 关屏——意外黑屏比没有隐私屏更糟。改为弹**模态告警窗**
   （`log.alert()` → `MessageBoxW`）提示用户查看日志，本次远控不开隐私屏。
   只有用户**主动**在配置里写 `privacy.method = "monitoroff"` 才使用关屏方案。
-- 首版覆盖层为**纯黑**；图片 / 壁纸渲染仅预留接口（见路线图）。
+- 覆盖层默认**纯黑**；配置 `privacy.image` 后用 `UpdateLayeredWindow` 绘制本地图片，
+  三种模式 `cover`（铺满裁剪）/ `center`（居中原尺寸）/ `stretch`（拉伸填满）。
+  图片由 Pillow 处理成 32bpp BGRA（顶层 DIB），**强制不透明**——半透明像素会漏出桌面。
+  图片不存在/损坏时回退纯黑并弹气泡通知，但**遮罩本身照常升起**，绝不因图片失败漏出桌面。
+  `UpdateLayeredWindow` 与 `SetLayeredWindowAttributes` **互斥**，同一窗口不能混用，
+  所以图片成功时跳过后者，窗口初始不 `WS_VISIBLE`、内容就绪后再 `SWP_SHOWWINDOW` 避免闪黑。
+  纯图片处理逻辑在 `winapi/overlay_image.py`（可单测），窗口绘制在 `overlay.py`。
+  Web 上传走 `POST /api/image`（base64 JSON，存到运行时目录 `images/`，3.13+ 无 `cgi` 模块）。
 - 注意：参考实现中控制面板故意不被抓屏排除（仅 `WS_EX_NOACTIVATE`），以便远端可见可点；
   在 Kaguya 中该角色由**本地 Web 页面**承担，因此覆盖层本身必须被排除。
 
@@ -241,7 +248,8 @@ restore = true          # 结束后是否还原原始缩放
 
 [privacy]
 method = "overlay"      # overlay | monitoroff（需用户主动配置）
-image = ""              # 预留：覆盖层图片路径（首版忽略）
+image = ""              # 遮罩图片路径，留空为纯黑；相对路径基于 Kaguya 目录
+image_mode = "cover"    # cover | center | stretch
 
 [detect]
 ports = [47989, 47998, 48010]   # 会话日志不可用时的探测端口
@@ -261,11 +269,15 @@ log_path = ""           # 留空则自动发现（按 mtime 取最新的 sunshin
 | `dpi.target_percent` | 目标缩放档位（必须是 `DPI_VALUES` 中的值）。 |
 | `dpi.restore` | 会话结束后是否还原原始 DPI。 |
 | `privacy.method` | `overlay`（默认）或 `monitoroff`（用户主动选择的关屏方案）。 |
-| `privacy.image` | 预留，首版忽略。 |
+| `privacy.image` | 遮罩图片路径，留空为纯黑；相对路径基于 Kaguya 目录（即 `config.toml` 所在目录）。Web 上传的图片存到 `images/`。 |
+| `privacy.image_mode` | `cover`（默认，铺满裁剪）、`center`（居中原尺寸）、`stretch`（拉伸填满）。非法值回退 `cover`。 |
 | `detect.ports` | 端口探测列表（仅会话日志不可用时使用）。 |
 | `detect.watchdog` | 远控中断时是否自动还原并退出（默认 true）。 |
 | `detect.grace_seconds` | 无连接持续多少秒后判定结束并还原。 |
 | `sunshine.log_path` | 指定 Sunshine 日志；留空则自动发现最新 `sunshine.log`。 |
+
+所有字符串值由 `_dump()` 写成 TOML **字面字符串**（单引号），这样 Windows 路径的
+反斜杠不会被当成转义符。改成双引号必须同时转义 `\\`，否则 `config.toml` 会解析失败。
 
 ## 7. 构建与运行
 
@@ -345,7 +357,7 @@ powershell -ExecutionPolicy Bypass -File tools/build.ps1
 
 ## 11. 路线图
 
-- 覆盖层图片：cover / 居中 / 拉伸。
+- ~~覆盖层图片：cover / 居中 / 拉伸。~~（已实现）
 - 分屏独立图片（多显示器不同 cover）。
 - Wallpaper Engine 壁纸集成。
 - DPI 预设管理。
