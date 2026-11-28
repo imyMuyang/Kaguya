@@ -33,47 +33,110 @@ _INDEX = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
 <title>Kaguya</title>
 <style>
-body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}
-h1{font-size:20px}label{display:block;margin:12px 0 4px}input,select{width:100%;padding:6px}
-button{margin:16px 6px 0 0;padding:8px 16px;cursor:pointer}#status,#privacy{font-weight:600}
-.on{color:#0a7d28}.off{color:#555}.hint{font-size:12px;color:#666;margin:4px 0 0}
-#toast{position:fixed;right:20px;bottom:20px;padding:10px 16px;border-radius:6px;
-  background:#0a7d28;color:#fff;font-weight:600;opacity:0;pointer-events:none;
-  transition:opacity .25s;box-shadow:0 2px 8px rgba(0,0,0,.2)}
-#toast.show{opacity:1}#toast.err{background:#c62828}
+:root{
+  --text:#37352f;--muted:#787774;--faint:#9b9a97;--line:#e9e9e7;
+  --soft:#f7f7f5;--accent:#2383e2;
+  --green:#2f6b4f;--green-bg:rgba(68,131,97,.14);
+  --amber:#9a6b1f;--amber-bg:rgba(203,145,47,.16);
+}
+*{box-sizing:border-box}
+html{-webkit-font-smoothing:antialiased}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  color:var(--text);background:#fff;max-width:720px;margin:0 auto;
+  padding:56px 24px 96px;line-height:1.5}
+h1{font-size:30px;font-weight:600;letter-spacing:-.02em;margin:0 0 6px}
+.subtitle{color:var(--muted);font-size:14px;margin:0 0 28px}
+.statusbar{display:flex;gap:32px;flex-wrap:wrap;background:var(--soft);
+  border-radius:8px;padding:14px 16px;margin-bottom:34px}
+.statusbar .item{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.pill{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:500;line-height:1.6}
+.on{color:var(--green);background:var(--green-bg)}
+.warn{color:var(--amber);background:var(--amber-bg)}
+.off{color:var(--muted);background:rgba(120,119,116,.13)}
+section{margin-top:32px}
+h2{font-size:12px;font-weight:600;color:var(--faint);letter-spacing:.04em;
+  margin:0 0 14px;text-transform:uppercase}
+label{display:block;font-size:13px;font-weight:500;margin:0 0 16px}
+label>span{display:block;margin-bottom:6px}
+input,select{width:100%;padding:8px 10px;font-size:14px;font-family:inherit;
+  color:var(--text);background:#fff;border:1px solid var(--line);
+  border-radius:6px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(35,131,226,.15)}
+input::placeholder{color:var(--faint)}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);padding:0;cursor:pointer}
+input[type=file]{padding:7px;font-size:13px}
+input[type=file]::file-selector-button{font-family:inherit;font-size:13px;color:var(--text);
+  background:var(--soft);border:1px solid var(--line);border-radius:5px;
+  padding:5px 10px;margin-right:10px;cursor:pointer}
+.check{display:flex;align-items:center;gap:9px;cursor:pointer}
+.actions{display:flex;gap:10px;margin-top:36px;flex-wrap:wrap}
+button{font-family:inherit;font-size:13px;font-weight:500;padding:8px 14px;
+  border-radius:6px;cursor:pointer;border:1px solid var(--line);
+  background:var(--soft);color:var(--text);transition:background .15s}
+button:hover{background:#efefed}
+button.primary{background:var(--text);color:#fff;border-color:var(--text)}
+button.primary:hover{background:#2f2e2a}
+#toast{position:fixed;right:24px;bottom:24px;padding:11px 15px;border-radius:8px;
+  background:#fff;color:var(--text);border:1px solid var(--line);
+  box-shadow:0 4px 16px rgba(15,15,15,.1);font-size:13px;font-weight:500;
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;transform:translateY(4px)}
+#toast.show{opacity:1;transform:translateY(0)}
+#toast.err{color:#d44c47;border-color:#f2b8b5}
+@media(max-width:520px){body{padding:32px 16px 64px}h1{font-size:26px}}
 </style></head><body>
 <div id="toast"></div>
 <h1>Kaguya 控制台</h1>
-<p>状态：<span id="status">?</span>　隐私屏：<span id="privacy">?</span></p>
-<label>目标缩放 (%)
-<select id="target_percent"></select></label>
-<label>隐私屏方式
-<select id="method"><option value="overlay">overlay</option>
-<option value="monitoroff">monitoroff</option></select></label>
-<label>遮罩图片（留空 = 纯黑）
-<input id="image" placeholder="images/wallpaper.png 或 D:/img/a.png"></label>
-<p class="hint">相对路径基于 Kaguya 目录；支持 PNG/JPG/BMP/GIF/WebP。图片强制不透明，不会漏出桌面。</p>
-<label>图片显示方式
-<select id="image_mode">
-<option value="cover">铺满裁剪（cover）</option>
-<option value="center">居中原尺寸（center）</option>
-<option value="stretch">拉伸填满（stretch）</option>
-</select></label>
-<label>上传图片文件
-<input id="image_file" type="file" accept="image/png,image/jpeg,image/bmp,image/gif,image/webp"></label>
-<button onclick="upload()">上传并应用</button>
-<label>全局热键<input id="keys" placeholder="ctrl+alt+b"></label>
-<label style="display:flex;align-items:center;gap:8px"><input id="lock_after_stream" type="checkbox" style="width:auto">远控结束后锁定屏幕</label>
-<button onclick="save()">保存配置</button>
-<button onclick="toggle()">开/关遮罩</button>
+<p class="subtitle">配置隐私保护与远程串流偏好</p>
+<div class="statusbar">
+  <div class="item">状态 <span id="status">?</span></div>
+  <div class="item">隐私屏 <span id="privacy">?</span></div>
+</div>
+
+<section>
+  <h2>显示与缩放</h2>
+  <label><span>目标缩放 (%)</span>
+  <select id="target_percent"></select></label>
+</section>
+
+<section>
+  <h2>隐私遮罩</h2>
+  <label><span>隐私屏方式</span>
+  <select id="method"><option value="overlay">overlay</option>
+  <option value="monitoroff">monitoroff</option></select></label>
+  <label><span>遮罩图片（留空 = 纯黑）</span>
+  <input id="image" placeholder="images/wallpaper.png 或 D:/img/a.png"></label>
+  <label><span>图片显示方式</span>
+  <select id="image_mode">
+  <option value="cover">铺满裁剪（cover）</option>
+  <option value="center">居中原尺寸（center）</option>
+  <option value="stretch">拉伸填满（stretch）</option>
+  </select></label>
+  <label><span>上传图片文件</span>
+  <input id="image_file" type="file" accept="image/png,image/jpeg,image/bmp,image/gif,image/webp"></label>
+  <button type="button" onclick="upload()">上传并应用</button>
+</section>
+
+<section>
+  <h2>快捷操作</h2>
+  <label><span>全局热键</span>
+  <input id="keys" placeholder="ctrl+alt+b"></label>
+  <label class="check"><input id="lock_after_stream" type="checkbox">远控结束后锁定屏幕</label>
+</section>
+
+<div class="actions">
+  <button type="button" class="primary" onclick="save()">保存配置</button>
+  <button type="button" onclick="toggle()">开/关遮罩</button>
+</div>
 <script>
 function setVal(id,v){const e=document.getElementById(id);if(document.activeElement!==e)e.value=v;}
 async function refresh(){
   const s=await (await fetch('/api/status')).json();
-  document.getElementById('status').textContent=s.state;
+  const st=document.getElementById('status');
+  st.textContent=s.state;
+  st.className='pill '+({idle:'off',pending:'warn',streaming:'on'}[s.state]||'off');
   const pv=document.getElementById('privacy');
   pv.textContent=s.privacy_active?'已开启':'已关闭';
-  pv.className=s.privacy_active?'on':'off';
+  pv.className='pill '+(s.privacy_active?'on':'off');
   setVal('target_percent',s.config.dpi.target_percent);
   setVal('method',s.config.privacy.method);
   setVal('image',s.config.privacy.image||'');
