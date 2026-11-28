@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 
 from kaguya.core import config as config_mod
 from kaguya.core import detect, ipc
-from kaguya.core.config import Config, DPI_VALUES
+from kaguya.core.config import Config, DPI_VALUES, IMAGE_MODES
 from kaguya.core.state import State, StateMachine
 from kaguya.core.sunshine import SunshineSession, discover_log_path
 from kaguya.core.supervisor import Supervisor
@@ -37,7 +37,11 @@ class KaguyaApp:
     def __init__(self, config: Config) -> None:
         self.config = config
         self._lock = threading.Lock()
-        self._overlay = Overlay()
+        self._overlay = Overlay(
+            image=config.privacy.image,
+            image_mode=config.privacy.image_mode,
+            image_dir=config_mod.runtime_dir(),
+        )
         self._monitor = monitor.MonitorOffFallback()
         self._monitor_active = False
         self._dpi_active = False
@@ -117,11 +121,19 @@ class KaguyaApp:
             daemon=True,
         ).start()
 
+    def _overlay_kwargs(self) -> dict[str, Any]:
+        """Latest image settings, read at raise time (Web saves may have changed them)."""
+        return {
+            "image": self.config.privacy.image,
+            "image_mode": self.config.privacy.image_mode,
+            "image_dir": config_mod.runtime_dir(),
+        }
+
     def _enter_streaming(self) -> None:
         if self.config.privacy.method == "monitoroff":
             self._monitor.start()
             self._monitor_active = True
-        elif not self._overlay.start():
+        elif not self._overlay.start(**self._overlay_kwargs()):
             # Never silently fall back to monitor-off: an unexpected black
             # screen is worse than a visible error, and auto-revert will still
             # restore any DPI change on stream end.
@@ -282,7 +294,7 @@ class KaguyaApp:
                 self._monitor.start()
                 self._monitor_active = True
                 return True
-            if not self._overlay.start():
+            if not self._overlay.start(**self._overlay_kwargs()):
                 log.error("overlay unavailable for manual raise")
                 return False
             return True
@@ -323,6 +335,15 @@ class KaguyaApp:
         method = section("privacy", "method")
         if method in ("overlay", "monitoroff"):
             self.config.privacy.method = method
+        image_changed = False
+        image = section("privacy", "image")
+        if isinstance(image, str) and image.strip() != self.config.privacy.image:
+            self.config.privacy.image = image.strip()
+            image_changed = True
+        image_mode = section("privacy", "image_mode")
+        if image_mode in IMAGE_MODES and image_mode != self.config.privacy.image_mode:
+            self.config.privacy.image_mode = image_mode
+            image_changed = True
         lock_after = section("privacy", "lock_after_stream")
         if isinstance(lock_after, bool):
             self.config.privacy.lock_after_stream = lock_after
@@ -339,10 +360,18 @@ class KaguyaApp:
             log.exception("failed to save config")
             notify("Kaguya", "配置保存失败，请查看日志")
             return
+        # Rebuild a visible overlay so an image change takes effect at once,
+        # instead of only on the next remote session.
+        if image_changed and self.config.privacy.method == "overlay" and self._overlay.is_available():
+            with self._lock:
+                self._overlay.stop()
+                if not self._raise_overlay():
+                    notify("Kaguya", "遮罩图片已保存，但重建失败；请手动开关遮罩重试")
         lock_hint = "远控结束后锁屏：开" if self.config.privacy.lock_after_stream else "远控结束后锁屏：关"
+        image_hint = "，遮罩图片下次开罩生效" if self.config.privacy.image else ""
         notify(
             "Kaguya",
-            f"配置已保存，目标缩放 {self.config.dpi.target_percent}%（下次远控生效）；{lock_hint}",
+            f"配置已保存，目标缩放 {self.config.dpi.target_percent}%（下次远控生效）；{lock_hint}{image_hint}",
         )
 
     def shutdown(self) -> None:
