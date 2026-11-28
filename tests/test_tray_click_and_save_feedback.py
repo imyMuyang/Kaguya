@@ -76,5 +76,29 @@ class SaveFeedbackTests(unittest.TestCase):
         self.assertIn("toast('✓ 配置已保存')", save_fn)
 
 
+class ChineseUiTests(unittest.TestCase):
+    def test_no_verbose_subtitle(self):
+        from kaguya.web.server import _INDEX
+
+        self.assertNotIn("配置隐私保护与远程串流偏好", _INDEX)
+        self.assertNotIn("subtitle", _INDEX)
+
+    def test_options_are_chinese(self):
+        from kaguya.web.server import _INDEX
+
+        self.assertIn('value="overlay">屏幕遮罩', _INDEX)
+        self.assertIn('value="monitoroff">关闭显示器', _INDEX)
+        self.assertIn('value="cover">铺满裁剪<', _INDEX)
+        self.assertIn('value="center">居中原尺寸<', _INDEX)
+        self.assertIn('value="stretch">拉伸填满<', _INDEX)
+
+    def test_states_are_translated_in_page(self):
+        from kaguya.web.server import _INDEX
+
+        self.assertIn("idle:'空闲'", _INDEX)
+        self.assertIn("pending:'等待连接'", _INDEX)
+        self.assertIn("streaming:'远控中'", _INDEX)
+
+
 if __name__ == "__main__":
     unittest.main()

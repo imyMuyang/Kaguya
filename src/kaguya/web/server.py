@@ -44,8 +44,7 @@ html{-webkit-font-smoothing:antialiased}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
   color:var(--text);background:#fff;max-width:720px;margin:0 auto;
   padding:56px 24px 96px;line-height:1.5}
-h1{font-size:30px;font-weight:600;letter-spacing:-.02em;margin:0 0 6px}
-.subtitle{color:var(--muted);font-size:14px;margin:0 0 28px}
+h1{font-size:30px;font-weight:600;letter-spacing:-.02em;margin:0 0 28px}
 .statusbar{display:flex;gap:32px;flex-wrap:wrap;background:var(--soft);
   border-radius:8px;padding:14px 16px;margin-bottom:34px}
 .statusbar .item{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
@@ -86,7 +85,6 @@ button.primary:hover{background:#2f2e2a}
 </style></head><body>
 <div id="toast"></div>
 <h1>Kaguya 控制台</h1>
-<p class="subtitle">配置隐私保护与远程串流偏好</p>
 <div class="statusbar">
   <div class="item">状态 <span id="status">?</span></div>
   <div class="item">隐私屏 <span id="privacy">?</span></div>
@@ -101,15 +99,15 @@ button.primary:hover{background:#2f2e2a}
 <section>
   <h2>隐私遮罩</h2>
   <label><span>隐私屏方式</span>
-  <select id="method"><option value="overlay">overlay</option>
-  <option value="monitoroff">monitoroff</option></select></label>
+  <select id="method"><option value="overlay">屏幕遮罩</option>
+  <option value="monitoroff">关闭显示器</option></select></label>
   <label><span>遮罩图片（留空 = 纯黑）</span>
   <input id="image" placeholder="images/wallpaper.png 或 D:/img/a.png"></label>
   <label><span>图片显示方式</span>
   <select id="image_mode">
-  <option value="cover">铺满裁剪（cover）</option>
-  <option value="center">居中原尺寸（center）</option>
-  <option value="stretch">拉伸填满（stretch）</option>
+  <option value="cover">铺满裁剪</option>
+  <option value="center">居中原尺寸</option>
+  <option value="stretch">拉伸填满</option>
   </select></label>
   <label><span>上传图片文件</span>
   <input id="image_file" type="file" accept="image/png,image/jpeg,image/bmp,image/gif,image/webp"></label>
@@ -132,7 +130,7 @@ function setVal(id,v){const e=document.getElementById(id);if(document.activeElem
 async function refresh(){
   const s=await (await fetch('/api/status')).json();
   const st=document.getElementById('status');
-  st.textContent=s.state;
+  st.textContent={idle:'空闲',pending:'等待连接',streaming:'远控中'}[s.state]||s.state;
   st.className='pill '+({idle:'off',pending:'warn',streaming:'on'}[s.state]||'off');
   const pv=document.getElementById('privacy');
   pv.textContent=s.privacy_active?'已开启':'已关闭';
@@ -162,7 +160,7 @@ async function save(){
           image_mode:document.getElementById('image_mode').value,
           lock_after_stream:document.getElementById('lock_after_stream').checked},
         hotkey:{keys:document.getElementById('keys').value}})});
-    if(!r.ok)throw new Error('HTTP '+r.status);
+    if(!r.ok)throw new Error('请求失败（'+r.status+'）');
     toast('✓ 配置已保存');
   }catch(e){toast('保存失败：'+e.message,true);}
   refresh();
