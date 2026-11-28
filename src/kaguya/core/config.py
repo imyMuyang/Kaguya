@@ -20,6 +20,7 @@ from kaguya.log import get_logger, notify
 log = get_logger("config")
 
 DPI_VALUES = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
+IMAGE_MODES = ("cover", "center", "stretch")
 DEFAULT_PORT = 47989
 PORT_FILE_NAME = "kaguya.port"
 
@@ -44,6 +45,9 @@ class DpiConfig:
 class PrivacyConfig:
     method: str = "overlay"
     image: str = ""
+    # How the image is drawn on the overlay: fill+crop, centered at natural
+    # size, or stretched to the full virtual screen. Empty image => solid black.
+    image_mode: str = "cover"
     # Lock the Windows workstation after a remote session ends and the
     # privacy screen/DPI have been restored. Enabled by default.
     lock_after_stream: bool = True
@@ -132,6 +136,9 @@ def _coerce(raw: dict[str, Any]) -> Config:
             cfg.privacy.method = method
         if isinstance(privacy.get("image"), str):
             cfg.privacy.image = privacy["image"]
+        mode = privacy.get("image_mode")
+        if mode in IMAGE_MODES:
+            cfg.privacy.image_mode = mode
         if isinstance(privacy.get("lock_after_stream"), bool):
             cfg.privacy.lock_after_stream = privacy["lock_after_stream"]
     detect = raw.get("detect", {})
@@ -164,21 +171,41 @@ def load() -> Config:
         return Config()
 
 
+def _toml_str(value: str) -> str:
+    """Quote a string for TOML, keeping Windows backslashes intact.
+
+    TOML basic strings treat ``\\`` as an escape, so a path like
+    ``D:\\img\\a.png`` would fail to parse. Prefer a literal string (single
+    quotes), which has no escapes, and fall back to an escaped basic string
+    only when the value itself contains a quote or a newline.
+    """
+    if "'" not in value and "\n" not in value and "\r" not in value:
+        return "'" + value + "'"
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+    return '"' + escaped + '"'
+
+
 def _dump(cfg: Config) -> str:
     lines = [
         "[web]",
         f"port = {cfg.web.port}",
         "",
         "[hotkey]",
-        f'keys = "{cfg.hotkey.keys}"',
+        f"keys = {_toml_str(cfg.hotkey.keys)}",
         "",
         "[dpi]",
         f"target_percent = {cfg.dpi.target_percent}",
         f"restore = {str(cfg.dpi.restore).lower()}",
         "",
         "[privacy]",
-        f'method = "{cfg.privacy.method}"',
-        f'image = "{cfg.privacy.image}"',
+        f"method = {_toml_str(cfg.privacy.method)}",
+        f"image = {_toml_str(cfg.privacy.image)}",
+        f"image_mode = {_toml_str(cfg.privacy.image_mode)}",
         f"lock_after_stream = {str(cfg.privacy.lock_after_stream).lower()}",
         "",
         "[detect]",
@@ -187,7 +214,7 @@ def _dump(cfg: Config) -> str:
         f"grace_seconds = {cfg.detect.grace_seconds}",
         "",
         "[sunshine]",
-        f'log_path = "{cfg.sunshine.log_path}"',
+        f"log_path = {_toml_str(cfg.sunshine.log_path)}",
         "",
     ]
     return "\n".join(lines)
