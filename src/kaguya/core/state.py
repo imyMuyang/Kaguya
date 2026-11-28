@@ -64,8 +64,10 @@ class StateMachine:
                 return False
             self._state = State.STREAMING
         log.info("state -> STREAMING")
-        self._notify_change()
         self._safe(self._on_streaming)
+        # Notify only after the privacy screen is actually up, so observers
+        # (tray tooltip/menu) never read a stale privacy_active() value.
+        self._notify_change()
         return True
 
     def stop(self) -> bool:
@@ -75,8 +77,10 @@ class StateMachine:
                 return False
             self._state = State.IDLE
         log.info("state -> IDLE")
-        self._notify_change()
         self._safe(self._on_idle)
+        # Same as start(): report the restored privacy state, not the one
+        # still visible before the overlay was torn down.
+        self._notify_change()
         return True
 
     def _notify_change(self) -> None:

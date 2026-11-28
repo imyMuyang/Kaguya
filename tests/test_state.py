@@ -37,5 +37,33 @@ class StateTest(unittest.TestCase):
         self.assertTrue(sm.stop())
 
 
+class StateNotificationOrderTest(unittest.TestCase):
+    def test_change_notified_after_privacy_side_effects(self):
+        # Simulates the tray observer reading privacy_active() in on_change.
+        active = False
+        seen = []
+
+        def raise_overlay():
+            nonlocal active
+            active = True
+
+        def tear_down_overlay():
+            nonlocal active
+            active = False
+
+        def on_change(state):
+            seen.append((state, active))
+
+        sm = StateMachine(
+            raise_overlay, tear_down_overlay, on_change=on_change
+        )
+        sm.start()
+        sm.stop()
+        self.assertEqual(
+            seen,
+            [(State.STREAMING, True), (State.IDLE, False)],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
