@@ -66,7 +66,10 @@ def run(app: Any, config: Any) -> None:
 
     menu = pystray.Menu(
         pystray.MenuItem(status_item, None, enabled=False),
-        pystray.MenuItem("打开配置页面", open_web),
+        # pystray fires the default item on a single left-click of the tray
+        # icon on Windows. Without this, left-click does nothing and users
+        # have to open the context menu first.
+        pystray.MenuItem("打开配置页面", open_web, default=True),
         pystray.MenuItem("切换隐私屏", toggle),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("退出", quit_app),
