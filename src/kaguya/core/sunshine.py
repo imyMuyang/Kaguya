@@ -22,6 +22,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -37,6 +38,11 @@ SESSION_START_RE = re.compile(
 CONNECTED_RE = re.compile(r"CLIENT\s+CONNECTED", re.IGNORECASE)
 DISCONNECTED_RE = re.compile(r"CLIENT\s+DISCONNECTED", re.IGNORECASE)
 UNDO_RE = re.compile(r"Executing Undo Cmd", re.IGNORECASE)
+# Sunshine log lines look like "[2026-12-08 15:41:14.040]: Info: ...".
+# Older logs may omit the fractional part, so accept both forms.
+LINE_TIME_RE = re.compile(
+    r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\]"
+)
 
 TAIL_BYTES = 128 * 1024
 PROCESS_NAME = "sunshine.exe"
@@ -166,6 +172,7 @@ class SunshineSession:
         self._log_path = log_path
         self._is_running = is_running or process_running
         self._active: Optional[bool] = None
+        self._active_since: Optional[datetime] = None
 
     @property
     def log_path(self) -> Optional[Path]:
@@ -180,6 +187,7 @@ class SunshineSession:
         """Re-read the log tail and update ``active``. Cheap enough for 1-2s."""
         if self._log_path is None:
             self._active = None
+            self._active_since = None
             return None
         try:
             with self._log_path.open("rb") as fh:
@@ -190,19 +198,30 @@ class SunshineSession:
         except OSError as exc:
             log.warning("cannot read Sunshine log %s: %s", self._log_path, exc)
             self._active = None
+            self._active_since = None
             return None
 
         active: Optional[bool] = None
+        active_since: Optional[datetime] = None
         for line in tail.splitlines():
-            if SESSION_START_RE.search(line):
+            stamp = LINE_TIME_RE.match(line)
+            when: Optional[datetime] = None
+            if stamp is not None:
+                value = stamp.group(1)
+                fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in value else "%Y-%m-%d %H:%M:%S"
+                try:
+                    when = datetime.strptime(value, fmt)
+                except ValueError:
+                    when = None
+            if SESSION_START_RE.search(line) or CONNECTED_RE.search(line):
                 active = True
-            elif CONNECTED_RE.search(line):
-                active = True
-            elif DISCONNECTED_RE.search(line):
+                if when is not None:
+                    active_since = when
+            elif DISCONNECTED_RE.search(line) or UNDO_RE.search(line):
                 active = False
-            elif UNDO_RE.search(line):
-                active = False
+                active_since = None
         self._active = active
+        self._active_since = active_since
         return active
 
     def alive(self) -> Optional[bool]:
@@ -221,3 +240,15 @@ class SunshineSession:
             log.warning("Sunshine session active in log but process is gone")
             return False
         return True
+
+    def connected_for(self, now: Optional[datetime] = None) -> Optional[float]:
+        """Seconds since the last connect/session-start event, if available.
+
+        Call after ``alive()`` returned True: this only reports the age of the
+        *log* signal and does not re-check the process. Returns None when the
+        log shows no active session or carries no parseable timestamp.
+        """
+        if self._active is not True or self._active_since is None:
+            return None
+        now = now or datetime.now()
+        return max(0.0, (now - self._active_since).total_seconds())

@@ -56,6 +56,30 @@ def alert(title: str, message: str) -> None:
     threading.Thread(target=_show, name="alert", daemon=True).start()
 
 
+def confirm(title: str, message: str) -> bool:
+    """Show a modal Yes/No question; return True only when Yes is clicked.
+
+    Unlike ``alert()`` this call BLOCKS until the user answers, so call it
+    from a worker thread. It writes the question to the log either way.
+    """
+    logging.getLogger("kaguya").info("CONFIRM %s: %s", title, message)
+    try:
+        MB_YESNO = 0x00000004
+        MB_ICONQUESTION = 0x00000020
+        MB_TOPMOST = 0x00040000
+        MB_SETFOREGROUND = 0x00010000
+        IDYES = 6
+        user32 = ctypes.windll.user32
+        answer = user32.MessageBoxW(
+            None, message, title,
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+        return answer == IDYES
+    except Exception:
+        logging.getLogger("kaguya").exception("confirm dialog failed")
+        return False
+
+
 def setup(log_path: Path) -> None:
     """Configure file logging. Safe to call multiple times."""
     global _configured

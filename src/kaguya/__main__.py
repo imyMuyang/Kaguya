@@ -21,7 +21,7 @@ from kaguya.core.config import Config, DPI_VALUES, IMAGE_MODES
 from kaguya.core.state import State, StateMachine
 from kaguya.core.sunshine import SunshineSession, discover_log_path
 from kaguya.core.supervisor import Supervisor
-from kaguya.log import alert, get_logger, notify, setup as log_setup
+from kaguya.log import alert, confirm, get_logger, notify, setup as log_setup
 from kaguya.tray import app as tray_app
 from kaguya.web import server as web_server
 from kaguya.winapi import dpi_awareness, dpi_fallback, launch, lock, monitor
@@ -31,6 +31,11 @@ from kaguya.winapi.overlay import Overlay
 log = get_logger("main")
 
 _MUTEX_NAME = "Global\\Kaguya"
+
+# A leftover session worth asking about: the client connected well before
+# Kaguya started, so this cannot be the normal prep-cmd start sequence.
+_RESUME_MIN_SECONDS = 10.0
+_RESUME_CHECK_DELAY = 1.5
 
 
 class KaguyaApp:
@@ -120,6 +125,53 @@ class KaguyaApp:
             name="supervisor",
             daemon=True,
         ).start()
+        threading.Thread(
+            target=self._delayed_resume_check,
+            name="resume-check",
+            daemon=True,
+        ).start()
+
+    def _delayed_resume_check(self) -> None:
+        # Let the tray and web server come up first; the question is modal and
+        # must not block either of them.
+        time.sleep(_RESUME_CHECK_DELAY)
+        self._offer_session_resume()
+
+    def _offer_session_resume(self) -> None:
+        """Ask before adopting a Sunshine session that predates this process.
+
+        If Kaguya was killed mid-stream, Sunshine keeps streaming but never
+        gets a new prep-cmd, so nobody raises the privacy screen or switches
+        DPI. A log signal older than the threshold means this is such a
+        leftover rather than a fresh connection waiting for prep-cmd.
+        """
+        try:
+            if self.state.state is not State.IDLE:
+                return
+            if self._session.alive() is not True:
+                return
+            seconds = self._session.connected_for()
+            if seconds is None or seconds < _RESUME_MIN_SECONDS:
+                return
+            log.info("existing remote session detected (%.0fs); asking to resume", seconds)
+            if not confirm(
+                "Kaguya 恢复远控",
+                f"检测到远控已连接 {int(seconds)} 秒，可能 Kaguya 曾意外退出。\n"
+                "是否恢复远控状态（开启隐私屏并切换缩放）？",
+            ):
+                log.info("user declined to resume the existing remote session")
+                return
+            # The modal dialog may have been open for a while; re-check before
+            # touching the privacy screen or the user's desktop scale.
+            if self.state.state is not State.IDLE or self._session.alive() is not True:
+                log.info("session changed while waiting for user; skipping resume")
+                return
+            with self._lock:
+                if self.state.state is State.IDLE:
+                    self.state.start()
+                    log.info("resumed STREAMING for the existing remote session")
+        except Exception:
+            log.exception("session resume check failed")
 
     def _overlay_kwargs(self) -> dict[str, Any]:
         """Latest image settings, read at raise time (Web saves may have changed them)."""
