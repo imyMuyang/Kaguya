@@ -89,6 +89,11 @@ Kaguya 是一个**常驻 Windows 托盘**的 **Sunshine + Moonlight 宿主侧 Co
    - **复原完成后自动退出 Kaguya 主进程**（托盘图标 stop，`main()` 收尾返回）。
 7. Sunshine 的 `undo` 在**会话终止时**执行（不是客户端断开时），因此还原时机与之对齐；
    若 Sunshine 崩溃未执行 `undo`，由看门狗在 `grace_seconds` 后自动还原并退出。
+8. **启动时残留会话恢复**：Kaguya 被杀而远控未结束时，不会收到新的 prep-cmd。
+   主进程启动 1.5s 后读取日志里最后一次 `CLIENT CONNECTED` / 会话开始的时间；
+   超过 10s 且会话仍 active 时弹 Yes/No 模态框询问是否恢复。只有用户同意才进入
+   `STREAMING`（升起遮罩 + 切 DPI）；拒绝、会话已结束或已经处于 PENDING/STREAMING
+   则保持原状，避免打断正常启动流程。
 
 ## 4. 关键机制与约束（最重要）
 
@@ -207,12 +212,12 @@ Kaguya/
 ├─ src/kaguya/
 │  ├─ __init__.py
 │  ├─ __main__.py                  # 入口：参数解析、单实例、信号转发、应用装配
-│  ├─ log.py                       # 文件日志 + 托盘气泡 + 模态告警(alert)
+│  ├─ log.py                       # 文件日志 + 托盘气泡 + 模态告警(alert)/询问(confirm)
 │  ├─ core/
 │  │  ├─ config.py                 # TOML 读写 + DPI_VALUES
 │  │  ├─ state.py                  # 状态机 IDLE / PENDING / STREAMING + on_change 回调
 │  │  ├─ supervisor.py             # PENDING 激活(1s) 与看门狗巡检(2s)
-│  │  ├─ sunshine.py               # sunshine.log 会话解析 + 日志发现 + 进程检查
+│  │  ├─ sunshine.py               # sunshine.log 会话解析/持续时长 + 日志发现 + 进程检查
 │  │  ├─ detect.py                 # TCP/UDP 端口探测（会话信号不可用时的回退）
 │  │  └─ ipc.py                    # loopback HTTP 客户端 + 端口发现 + 自动拉起
 │  ├─ winapi/
